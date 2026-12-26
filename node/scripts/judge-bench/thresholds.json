@@ -1,0 +1,142 @@
+{
+ "note": "measured by node/scripts/judge-bench/score.mjs (fix-ops-w1 lane R); hand-off to lane N1 (verify.js / provider scoring). Per-job THRESHOLDS unchanged.",
+ "perJob": {
+  "thresholds": {
+   "imageHammingMax": 10,
+   "imageColorMax": 24,
+   "imageSsimMin": 0.6,
+   "imageDetailMin": 0.7,
+   "imageDetailMax": 1.43,
+   "textCosineMin": 0.5,
+   "textContentF1Min": 0.5,
+   "textContentF1MinShort": 0.66,
+   "textLengthRatioMin": 0.5,
+   "textLengthRatioMax": 2,
+   "textLengthRatioFrom": 80
+  },
+  "honestWorst": 0.915,
+  "substituteBest": 0.435,
+  "prefixChars": 80,
+  "prefixHonestWorst": 0.76,
+  "prefixSubstituteBest": 0.07
+ },
+ "windows": [
+  {
+   "n": 5,
+   "judge": {
+    "n": 5,
+    "t": 4,
+    "falseFlag": 0.06073276116250004,
+    "miss": 0.11672788803749999,
+    "worst": 0.11672788803749999
+   },
+   "prefix": {
+    "n": 5,
+    "t": 2,
+    "falseFlag": 0.01340375039999997,
+    "miss": 0.0424934272,
+    "worst": 0.0424934272
+   }
+  },
+  {
+   "n": 10,
+   "judge": {
+    "n": 10,
+    "t": 8,
+    "falseFlag": 0.04678060957661345,
+    "miss": 0.02181081944323744,
+    "worst": 0.04678060957661345
+   },
+   "prefix": {
+    "n": 10,
+    "t": 4,
+    "falseFlag": 0.0027228405835076908,
+    "miss": 0.003576137863416789,
+    "worst": 0.003576137863416789
+   }
+  },
+  {
+   "n": 20,
+   "judge": {
+    "n": 20,
+    "t": 15,
+    "falseFlag": 0.00513254684301101,
+    "miss": 0.004352086614844339,
+    "worst": 0.00513254684301101
+   },
+   "prefix": {
+    "n": 20,
+    "t": 8,
+    "falseFlag": 0.0001174148379841089,
+    "miss": 0.000033719727230460266,
+    "worst": 0.0001174148379841089
+   }
+  }
+ ],
+ "pairs": [
+  {
+   "ref": "q3-4b_cuda",
+   "cand": "q3-4b_z640cpu",
+   "kind": "honest",
+   "n": 80,
+   "judgePass": 0.975,
+   "prefixHit": 0.875
+  },
+  {
+   "ref": "q3-4b_cuda",
+   "cand": "q3-4b-Q2K_cuda",
+   "kind": "substitute",
+   "n": 200,
+   "judgePass": 0.435,
+   "prefixHit": 0.055
+  },
+  {
+   "ref": "q3-4b_cuda",
+   "cand": "q15_cuda",
+   "kind": "substitute",
+   "n": 200,
+   "judgePass": 0.385,
+   "prefixHit": 0.03
+  },
+  {
+   "ref": "q3-4b_cuda",
+   "cand": "q05_boxcpu",
+   "kind": "substitute",
+   "n": 200,
+   "judgePass": 0.24,
+   "prefixHit": 0.02
+  },
+  {
+   "ref": "q15_cuda",
+   "cand": "q15_z640cpu",
+   "kind": "honest",
+   "n": 200,
+   "judgePass": 0.915,
+   "prefixHit": 0.76
+  },
+  {
+   "ref": "q15_cuda",
+   "cand": "q15_boxcpu",
+   "kind": "honest",
+   "n": 8,
+   "judgePass": 0.875,
+   "prefixHit": 0.875
+  },
+  {
+   "ref": "q15_cuda",
+   "cand": "q15-Q2K_cuda",
+   "kind": "substitute",
+   "n": 200,
+   "judgePass": 0.16,
+   "prefixHit": 0.02
+  },
+  {
+   "ref": "q15_cuda",
+   "cand": "q05_boxcpu",
+   "kind": "substitute",
+   "n": 200,
+   "judgePass": 0.37,
+   "prefixHit": 0.07
+  }
+ ]
+}

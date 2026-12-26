@@ -1,0 +1,98 @@
+{
+  "name": "compute-on-demand",
+  "version": "0.2.0",
+  "description": "Compute on Demand MCP server for LM Studio: buy GPU/CPU compute from other PCs and sell this PC's LM Studio models, paid in USDC through on-chain escrow.",
+  "private": true,
+  "license": "MIT",
+  "mcpName": "io.github.pinchloaf/compute-on-demand",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Pinchloaf/compute-on-demand-mainnet.git"
+  },
+  "homepage": "https://github.com/Pinchloaf/compute-on-demand-mainnet#readme",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "lm-studio",
+    "compute",
+    "gpu",
+    "usdc",
+    "base"
+  ],
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "bin": {
+    "compute-on-demand": "node/src/easy/cli.js",
+    "cod-worker": "worker/cli.cjs",
+    "cod-hub": "hub/server.cjs"
+  },
+  "files": [
+    "network.json",
+    "networks/",
+    "node/src/",
+    "node/abi/",
+    "node/package.json",
+    "worker/cli.cjs",
+    "worker/lib/",
+    "worker/workflows/",
+    "hub/lib/",
+    "hub/pricing.json",
+    "hub/server.cjs",
+    "hub/assets/",
+    "installer/windows/seller-hidden.vbs",
+    "server.json",
+    "!**/test/",
+    "!**/*.test.*",
+    "!**/.env*",
+    "!**/*.log",
+    "!**/wallet.json",
+    "!**/*.pem",
+    "!**/*.key",
+    "!**/peer-key.pb",
+    "!**/keystore/",
+    "!**/node_modules/"
+  ],
+  "scripts": {
+    "hub": "node hub/server.cjs",
+    "worker": "node worker/cli.cjs",
+    "demo": "node scripts/demo.cjs",
+    "test": "node --test test/*.test.cjs",
+    "demo:hosting": "node scripts/hosting-demo.cjs",
+    "demo:p2p": "cd node && node scripts/demo.js",
+    "test:p2p": "cd node && npm test && cd ../contracts && forge test"
+  },
+  "dependencies": {
+    "@chainsafe/libp2p-noise": "^17.0.0",
+    "@chainsafe/libp2p-quic": "^2.1.6",
+    "@chainsafe/libp2p-yamux": "^8.0.1",
+    "@libp2p/autonat": "^3.0.34",
+    "@libp2p/autonat-v2": "^2.1.10",
+    "@libp2p/bootstrap": "^12.0.38",
+    "@libp2p/circuit-relay-v2": "^4.2.19",
+    "@libp2p/crypto": "^5.2.1",
+    "@libp2p/dcutr": "^3.0.34",
+    "@libp2p/gossipsub": "^17.2.3",
+    "@libp2p/identify": "^4.1.20",
+    "@libp2p/kad-dht": "^16.4.12",
+    "@libp2p/mdns": "^12.0.38",
+    "@libp2p/peer-id": "^6.0.19",
+    "@libp2p/ping": "^3.1.19",
+    "@libp2p/tcp": "^11.0.34",
+    "@libp2p/upnp-nat": "^4.0.34",
+    "@libp2p/websockets": "^10.1.27",
+    "@multiformats/multiaddr": "^13.0.3",
+    "datastore-core": "^12.0.1",
+    "datastore-fs": "^12.0.1",
+    "ethers": "^6.17.0",
+    "interface-datastore": "^10.0.1",
+    "it-length-prefixed": "^11.0.1",
+    "it-pipe": "^3.0.1",
+    "libp2p": "^3.5.3",
+    "multiformats": "^14.0.8",
+    "uint8arrays": "^6.1.1"
+  },
+  "overrides": {
+    "ws": "^8.23.1"
+  }
+}

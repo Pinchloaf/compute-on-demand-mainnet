@@ -1,0 +1,8 @@
+{
+  "_comment": "Upscale with an ESRGAN-family model, then rescale to the requested 2x/4x. PreviewImage writes to ComfyUI's temp folder so the owner's output folder stays clean.",
+  "1": { "class_type": "LoadImage", "inputs": { "image": "{{input_image}}" } },
+  "2": { "class_type": "UpscaleModelLoader", "inputs": { "model_name": "{{upscale_model}}" } },
+  "3": { "class_type": "ImageUpscaleWithModel", "inputs": { "upscale_model": ["2", 0], "image": ["1", 0] } },
+  "4": { "class_type": "ImageScaleBy", "inputs": { "image": ["3", 0], "upscale_method": "lanczos", "scale_by": "{{scale_by}}" } },
+  "5": { "class_type": "PreviewImage", "inputs": { "images": ["4", 0] } }
+}

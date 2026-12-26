@@ -1,0 +1,123 @@
+{
+ "tests": [
+  {
+   "name": "A0 job with canary completed",
+   "ok": true,
+   "detail": {
+    "status": 200,
+    "echoed": true
+   }
+  },
+  {
+   "name": "A1 host RAM of llama-server after job (info: expected non-zero, same-uid only)",
+   "ok": true,
+   "detail": {
+    "hits": 13,
+    "scannedMiB": 305
+   }
+  },
+  {
+   "name": "A2 second process scans free VRAM while server still alive: canary not visible",
+   "ok": true,
+   "detail": {
+    "mode": "scan",
+    "free_mib_at_start": 3254,
+    "scanned_mib": 3200,
+    "canary_hits": 0,
+    "nonzero_bytes": 0,
+    "printable_ascii_bytes": 0,
+    "rc": 0
+   }
+  },
+  {
+   "name": "A3 /slots disabled (404/501), /props reachable only with key",
+   "ok": true,
+   "detail": {
+    "slots": "err",
+    "props": 200
+   }
+  },
+  {
+   "name": "A4 no API key -> 401",
+   "ok": true,
+   "detail": {
+    "status": 401
+   }
+  },
+  {
+   "name": "A5 VRAM scan after clean stop: no canary, memory zeroed",
+   "ok": true,
+   "detail": {
+    "mode": "scan",
+    "free_mib_at_start": 8018,
+    "scanned_mib": 8000,
+    "canary_hits": 0,
+    "nonzero_bytes": 0,
+    "printable_ascii_bytes": 0,
+    "rc": 0
+   }
+  },
+  {
+   "name": "A6 no canary on disk (/tmp /var/tmp /dev/shm ~/.cache)",
+   "ok": true,
+   "detail": {
+    "files": []
+   }
+  },
+  {
+   "name": "B0 request aborted by SIGKILL (client sees an error, not a hang)",
+   "ok": true,
+   "detail": {
+    "err": "TypeError: fetch failed"
+   }
+  },
+  {
+   "name": "B1 VRAM scan after SIGKILL mid-generation: no canary",
+   "ok": true,
+   "detail": {
+    "mode": "scan",
+    "free_mib_at_start": 8018,
+    "scanned_mib": 8000,
+    "canary_hits": 0,
+    "nonzero_bytes": 0,
+    "printable_ascii_bytes": 0,
+    "rc": 0,
+    "hostHitsBeforeKill": {
+     "hits": 10,
+     "scannedMiB": 306
+    }
+   }
+  },
+  {
+   "name": "B2 GPU memory fully released after SIGKILL",
+   "ok": true,
+   "detail": {
+    "usedMiB": 3
+   }
+  },
+  {
+   "name": "C1 output identical with/without a busy neighbour slot and on a just-used slot (24 pairs, temp 0)",
+   "ok": true,
+   "detail": {
+    "diffs": 0
+   }
+  },
+  {
+   "name": "C2 same-slot prefix reuse when client sets cache_prompt:true (info: worker does not forward this field)",
+   "ok": true,
+   "detail": {
+    "cache_n": 1037,
+    "prompt_n": 1,
+    "tokens_cached": 1041
+   }
+  },
+  {
+   "name": "C3 default requests (cache_prompt false) report no reuse",
+   "ok": true,
+   "detail": {
+    "cache_n": 0
+   }
+  }
+ ],
+ "diskA": []
+}

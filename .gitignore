@@ -1,0 +1,30 @@
+node_modules/
+.env
+!.env.example
+*.sqlite
+*.sqlite-*
+.cod-state/
+.cod-worker/
+demo-state/
+*.log
+
+# build / caches (Foundry defaults plus common tool caches)
+out/
+cache/
+.cache/
+broadcast/
+
+# local databases
+*.db
+*.db-journal
+
+# wallets and keystores (never commit)
+**/keystore/
+keystore.json
+wallet.json
+**/credentials.json
+*.pem
+*.key
+
+# easy-install release zips (scripts/build-release.mjs)
+release/

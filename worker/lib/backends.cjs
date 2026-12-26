@@ -1,0 +1,261 @@
+"use strict";
+// Local backends the worker can drive. Only loopback URLs are allowed unless the
+// owner sets allowRemoteBackends in config.json.
+const fs = require("node:fs");
+const path = require("node:path");
+
+const REMBG_CLASSES = ["Image Rembg (Remove Background)", "RMBG", "BRIA_RMBG_Zho", "easy imageRemBg"];
+
+function checkUrl(u, config) {
+  const url = new URL(u);
+  const loop = ["127.0.0.1", "localhost", "[::1]", "::1"].includes(url.hostname);
+  if (!loop && !config.allowRemoteBackends) throw Error(`Backend ${u} is not on this PC (loopback only unless allowRemoteBackends=true)`);
+  return url.origin;
+}
+// LM Studio (and other OpenAI-compatible servers) can require an API key: config backends.lmstudio.apiKey or COD_LMSTUDIO_API_KEY.
+function authHeaders(cfg) {
+  const key = (cfg && cfg.apiKey) || process.env.COD_LMSTUDIO_API_KEY;
+  return key ? { authorization: "Bearer " + key } : {};
+}
+async function getJson(url, ms = 5000, headers = {}) {
+  const r = await fetch(url, { signal: AbortSignal.timeout(ms), headers });
+  if (!r.ok) throw Error(`${url} -> HTTP ${r.status}`);
+  return r.json();
+}
+
+async function probeComfy(cfg, config) {
+  if (!cfg.enabled) return { ok: false, reason: "disabled" };
+  try {
+    const base = checkUrl(cfg.url, config);
+    await getJson(base + "/system_stats");
+    const info = await getJson(base + "/object_info", 20000);
+    const list = (cls, field) => (((info[cls] || {}).input || {}).required || {})[field]?.[0] || [];
+    const checkpoints = list("CheckpointLoaderSimple", "ckpt_name");
+    const upscalers = list("UpscaleModelLoader", "model_name");
+    const loras = list("LoraLoader", "lora_name");
+    const features = [];
+    if (checkpoints.length) features.push("txt2img");
+    if (upscalers.length) features.push("upscale");
+    const rembgNode = cfg.rembgNode && info[cfg.rembgNode] ? cfg.rembgNode : REMBG_CLASSES.find((c) => info[c]);
+    if (rembgNode) features.push("rembg");
+    return { ok: checkpoints.length > 0 || upscalers.length > 0, models: checkpoints, loras, upscaleModels: upscalers, features, rembgNode: rembgNode || null };
+  } catch (e) {
+    return { ok: false, reason: e.message };
+  }
+}
+/** An absolute filesystem path used as a model id (POSIX, Windows drive or UNC). "publisher/model" ids are not paths. */
+const isPathId = (id) => /^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(String(id));
+/** The advertised (public) id for a configured or requested model id: a backend path id maps to its alias. */
+function publicModelId(lms, id) {
+  if (id == null || !lms || !lms.aliases) return id;
+  if (lms.aliases[id]) return id;
+  for (const [pub, real] of Object.entries(lms.aliases)) if (real === id) return pub;
+  return id;
+}
+/** The id to send to the backend for an advertised model id. */
+const backendModelId = (lms, id) => (lms && lms.aliases && lms.aliases[id]) || id;
+async function probeLmStudio(cfg, config) {
+  if (!cfg.enabled) return { ok: false, reason: "disabled" };
+  try {
+    const base = checkUrl(cfg.url, config);
+    const hdr = authHeaders(cfg);
+    const j = await getJson(base + "/v1/models", 5000, hdr).catch((e) => {
+      throw Error(/HTTP 401|HTTP 403/.test(e.message) ? `LM Studio at ${base} requires an API key (HTTP ${e.message.match(/HTTP (\d{3})/)[1]}): set backends.lmstudio.apiKey in config.json or COD_LMSTUDIO_API_KEY` : e.message);
+    });
+    // LR-1: llama-server (and some other servers) name a model by its file path ("/home/<user>/models/x.gguf",
+    // "G:\\models\\x.gguf"). Offers and DHT keys must not carry the OS user name or disk layout, so a path id is
+    // advertised by its file name and mapped back (aliases) when the backend is called.
+    const aliases = {};
+    const models = (j.data || []).map((m) => m.id).filter((id) => !/embed/i.test(id)).map((id) => {
+      if (typeof id !== "string" || !isPathId(id)) return id;
+      let pub = id.split(/[\\/]/).pop() || "model";
+      for (let i = 2; aliases[pub] && aliases[pub] !== id; i++) pub = id.split(/[\\/]/).pop() + "~" + i;
+      aliases[pub] = id;
+      return pub;
+    });
+    const realToPub = Object.fromEntries(Object.entries(aliases).map(([k, v]) => [v, k]));
+    // What is really behind the port (error messages must name it: llama-server is not LM Studio).
+    const owner = String(((j.data || [])[0] || {}).owned_by || "").toLowerCase();
+    let server = cfg.label || process.env.COD_LMS_LABEL || (/llama/.test(owner) ? "llama.cpp" : /vllm/.test(owner) ? "vLLM" : /ollama/.test(owner) ? "Ollama" : null);
+    // LM Studio's REST API (/api/v0/models) adds quantization, context length and architecture.
+    const details = {};
+    // Phase2 L-24: with JIT model loading on (LM Studio's default), /v1/models lists every DOWNLOADED model, loaded or not, and
+    // a chat request for an unloaded one makes LM Studio load it: any buyer could pick a 27B model the owner never offered and
+    // fill the owner's VRAM (and evict what the owner's own apps use). Only models whose /api/v0 state is "loaded" are offered
+    // and runnable, unless the owner opts in with backends.lmstudio.allowJitLoad = true (or COD_LMS_ALLOW_JIT=1).
+    const notLoaded = new Set();
+    try {
+      const v0 = await getJson(base + "/api/v0/models", 3000, hdr);
+      for (const m of v0.data || []) {
+        if (!m || !m.id) continue;
+        details[realToPub[m.id] || m.id] = { quant: m.quantization || null, contextLength: Number(m.max_context_length) || null, loadedContext: Number(m.loaded_context_length) || null, arch: m.arch || null, publisher: m.publisher || null };
+        if (typeof m.state === "string" && m.state !== "loaded") notLoaded.add(realToPub[m.id] || m.id);
+      }
+      server = server || "LM Studio";
+    } catch {
+      // older LM Studio / other OpenAI-compatible servers: ids only
+    }
+    const allowJit = cfg.allowJitLoad === true || process.env.COD_LMS_ALLOW_JIT === "1";
+    if (!allowJit && notLoaded.size) {
+      const kept = models.filter((id) => !notLoaded.has(id));
+      models.length = 0;
+      models.push(...kept);
+    }
+    let loadedContext = null; // llama.cpp: n_ctx of one slot (prompt + completion must fit)
+    let slots = null; // llama.cpp: parallel decoding slots (total_slots), the backend's real parallelism
+    if (!Object.values(details).some((d) => d.loadedContext)) {
+      try {
+        const props = await getJson(base + "/props", 2000, hdr);
+        const n = Number(props && props.default_generation_settings && props.default_generation_settings.n_ctx);
+        if (n > 0) { loadedContext = n; server = server || "llama.cpp"; }
+        const ts = Number(props && props.total_slots);
+        if (ts > 0) slots = ts;
+      } catch {
+        // not llama-server
+      }
+    }
+    return { ok: models.length > 0, models, details, ...(Object.keys(aliases).length ? { aliases } : {}), server: server || "LLM server", loadedContext, slots, reason: models.length ? undefined : notLoaded.size && !allowJit ? `no chat model loaded (${notLoaded.size} downloaded but not loaded; load one in LM Studio, or set backends.lmstudio.allowJitLoad to let buyers load them)` : "no chat model loaded" };
+  } catch (e) {
+    return { ok: false, reason: e.message };
+  }
+}
+async function probeWhisper(cfg, config) {
+  if (!cfg.enabled) return { ok: false, reason: "disabled" };
+  try {
+    const base = checkUrl(cfg.url, config);
+    const r = await fetch(base + "/v1/models", { signal: AbortSignal.timeout(5000) });
+    if (!r.ok) throw Error("HTTP " + r.status);
+    const j = await r.json().catch(() => ({}));
+    const listed = (j.data || []).map((m) => m && m.id).filter((id) => typeof id === "string");
+    const models = listed.length ? listed : [cfg.model || "whisper-1"];
+    return { ok: true, models };
+  } catch (e) {
+    return { ok: false, reason: e.message };
+  }
+}
+
+async function probeAll(config) {
+  const b = config.backends;
+  const [comfyui, lmstudio, whisper] = await Promise.all([probeComfy(b.comfyui, config), probeLmStudio(b.lmstudio, config), probeWhisper(b.whisper, config)]);
+  return { comfyui, lmstudio, whisper, cpu: { ok: true } };
+}
+
+// Which job types this PC can actually run (before owner limits).
+function runnableTypes(backends) {
+  const out = ["run_cpu_task"];
+  const c = backends.comfyui || {};
+  if (c.ok && (c.features || []).includes("txt2img")) out.push("generate_image");
+  if (c.ok && (c.features || []).includes("upscale")) out.push("upscale_image");
+  if (c.ok && (c.features || []).includes("rembg")) out.push("remove_background");
+  if ((backends.lmstudio || {}).ok) out.push("llm_chat");
+  if ((backends.whisper || {}).ok) out.push("transcribe_audio");
+  return out;
+}
+
+// SWEEP-J2: market jobs (every runJob call unless the caller passes market: false) always use the built-in workflow; a
+// workflowsDir override (steps, sampler, resolution chosen by the provider, outside the job spec) applies to local use only.
+// workflowHash() names the workflow in image results so a verifier can tell a different one apart.
+function loadWorkflow(name, config, { market = true } = {}) {
+  const custom = !market && config.workflowsDir && path.join(config.workflowsDir, name + ".json");
+  const p = custom && fs.existsSync(custom) ? custom : path.join(__dirname, "..", "workflows", name + ".json");
+  const wf = JSON.parse(fs.readFileSync(p, "utf8"));
+  delete wf._comment;
+  return wf;
+}
+function workflowHash(name, config, opts) {
+  return "sha256:" + require("node:crypto").createHash("sha256").update(JSON.stringify(loadWorkflow(name, config, opts))).digest("hex").slice(0, 16);
+}
+// Replace values that are exactly "{{key}}". No string interpolation, so prompt text
+// can never change the workflow's structure.
+function fill(node, vars) {
+  if (Array.isArray(node)) return node.map((n) => fill(n, vars));
+  if (node && typeof node === "object") return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, fill(v, vars)]));
+  if (typeof node === "string") {
+    const m = node.match(/^\{\{(\w+)\}\}$/);
+    if (m) {
+      if (!(m[1] in vars)) throw Error("workflow placeholder without a value: " + m[1]);
+      return vars[m[1]];
+    }
+  }
+  return node;
+}
+
+class Comfy {
+  async interruptIfRunning(id) {
+    const q = await getJson(`${this.base}/queue`);
+    const running = (q && q.queue_running) || [];
+    if (!running.some((e) => Array.isArray(e) && e[1] === id)) return false;
+    await fetch(this.base + "/interrupt", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ prompt_id: id }) });
+    return true;
+  }
+  constructor(cfg, config) {
+    this.base = checkUrl(cfg.url, config);
+    this.clientId = "cod-worker";
+  }
+  async upload(buf, name, signal) {
+    const fd = new FormData();
+    fd.append("image", new Blob([buf]), name);
+    fd.append("subfolder", "cod");
+    fd.append("type", "input");
+    fd.append("overwrite", "true");
+    const r = await fetch(this.base + "/upload/image", { method: "POST", body: fd, signal });
+    if (!r.ok) throw Error("ComfyUI upload failed: HTTP " + r.status);
+    const j = await r.json();
+    return j.subfolder ? `${j.subfolder}/${j.name}` : j.name;
+  }
+  async run(workflow, signal) {
+    const r = await fetch(this.base + "/prompt", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ prompt: workflow, client_id: this.clientId }), signal });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.prompt_id) throw Error("ComfyUI rejected the workflow: " + JSON.stringify(j.error || j.node_errors || r.status).slice(0, 300));
+    const id = j.prompt_id;
+    try {
+      for (;;) {
+        if (signal && signal.aborted) throw Error("time limit reached");
+        const h = await getJson(`${this.base}/history/${id}`);
+        const entry = h[id];
+        if (entry) {
+          if (entry.status && entry.status.status_str === "error") throw Error("ComfyUI execution error");
+          for (const out of Object.values(entry.outputs || {})) {
+            const img = (out.images || [])[0];
+            if (img) {
+              const q = new URLSearchParams({ filename: img.filename, subfolder: img.subfolder || "", type: img.type || "output" });
+              const v = await fetch(`${this.base}/view?${q}`, { signal });
+              if (!v.ok) throw Error("ComfyUI /view failed");
+              return Buffer.from(await v.arrayBuffer());
+            }
+          }
+          if (entry.status && entry.status.completed) throw Error("ComfyUI finished without an image");
+        }
+        await new Promise((res) => setTimeout(res, 300));
+      }
+    } catch (e) {
+      // Best effort: drop it from the queue / interrupt so the GPU is released.
+      fetch(this.base + "/queue", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ delete: [id] }) }).catch(() => {});
+      // R2-6: /interrupt stops whatever ComfyUI is executing - possibly the owner's own generation while ours was still
+      // queued. Interrupt only when our prompt is the running one (prompt_id body: newer ComfyUI scopes it too).
+      if (signal && signal.aborted) this.interruptIfRunning(id).catch(() => {});
+      throw e;
+    }
+  }
+}
+
+/**
+ * Sensible default for the owner's maxConcurrentJobs on THIS machine (issue #23), from what the backends can really
+ * run in parallel. The owner's consent limit stays the cap; this is only the value "auto" resolves to.
+ *  - image / audio backends share one GPU with the LLM: 1
+ *  - LLM only on llama.cpp: its decoding slots (/props total_slots), at most 4
+ *  - LLM only on LM Studio / other servers: 1 (their parallelism is not reported); COD_LMS_PARALLEL=n overrides
+ */
+function suggestConcurrency(backends, env = process.env) {
+  const runnable = runnableTypes(backends || {});
+  const heavy = runnable.filter((t) => !["run_cpu_task", "llm_chat"].includes(t));
+  if (heavy.length) return { value: 1, why: `${heavy.join(", ")} share the GPU with the chat model` };
+  const l = (backends || {}).lmstudio || {};
+  if (!l.ok) return { value: 1, why: "no LLM backend" };
+  const forced = Math.round(Number(env.COD_LMS_PARALLEL));
+  if (forced >= 1) return { value: Math.min(8, forced), why: "COD_LMS_PARALLEL" };
+  if (l.slots > 1) return { value: Math.min(4, l.slots), why: `${l.server || "llama.cpp"} reports ${l.slots} parallel slots` };
+  return { value: 1, why: `${l.server || "LLM server"} does not report its parallelism (set COD_LMS_PARALLEL or --max-concurrent N)` };
+}
+
+module.exports = { publicModelId, backendModelId, isPathId, suggestConcurrency, probeAll, probeComfy, probeLmStudio, probeWhisper, runnableTypes, loadWorkflow, workflowHash, fill, Comfy, checkUrl, REMBG_CLASSES };

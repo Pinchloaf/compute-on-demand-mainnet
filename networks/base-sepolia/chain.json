@@ -1,0 +1,256 @@
+{
+  "rpcUrl": "https://sepolia.base.org",
+  "chainId": 84532,
+  "owner": "0x538A02240095aB5DD28e8C4001B545aa57226C89",
+  "pendingOwner": null,
+  "deployer": "0x538A02240095aB5DD28e8C4001B545aa57226C89",
+  "usdc": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+  "registry": "0x9065Db7fa5BC02D8aDB110E44452C389744FfeB2",
+  "reputation": "0xEe870475EA3939a23e53F24184d9a07d5CEe3C68",
+  "escrow": "0x448b465AD31E5da375ff4E41578B901b047b19Dd",
+  "appeals": "0x2de818a95613E03654a1c2dE0C5B41ea09020b32",
+  "ratings": "0xE27F9dCBceDC8777938c4942aA50A6E44eC2c255",
+  "ratingsParams": {
+    "minRatedUsdc": 0.01,
+    "maxWeightPerJobUsdc": 5,
+    "maxWeightPerBuyerUsdc": 20,
+    "diversityMinStakeUsdc": 1,
+    "rateWindowSec": 2592000
+  },
+  "tipRecipient": "0x90503aa561aAFb274Bf59bDc5b014A406Bf375b3",
+  "tipBps": 200,
+  "deployBlock": 76481460,
+  "deployedAt": "2026-12-25T17:03:14.533Z",
+  "deployTxs": {
+    "registry": "0x8c68848e48ede034593bb38904e2d7cd48cf63aa51791b2c5b6766dda4a54353",
+    "reputation": "0x28a21dd939eef0612d6f31abcd085160bb49756aa995c2c8bcbbb0406bce1b78",
+    "escrow": "0x8e8144caf2f2aa15eba70370240f5f2393afb5a8990ab1ec7d57aa9f6563360f",
+    "appeals": "0x3824b63a112fd07df368750fcd06d83ac307c79b4e56eab249ed47693ce41c88",
+    "ratings": "0xd9b643ffd90c3a8dc2b599c9e80263f2d4d0df5640330a18360f5b1d5c1691e0"
+  },
+  "sequencerFeed": "0x4f9d8F460eed28C740aeE006B94485e6826dD691",
+  "sequencerFeedMock": true,
+  "arbiter": "0x538A02240095aB5DD28e8C4001B545aa57226C89",
+  "governance": {
+    "profile": "testnet",
+    "governor": "0xa5F6D734F15cCE54Ddc3E1bd83D07b6BAFC26830",
+    "timelock": "0x41b976A5f14e5EA6F4aEe14eE312A39a4E351fa0",
+    "params": "0xf2AB972d4092810A31078baa59D908231aa5fD6F",
+    "releases": "0xf4863d76Ec5e44b83A1Ff63E131328504e34E631",
+    "book": "0xA1efFC96801545C3b947cfD928B1590610009658",
+    "snapshot": "0xca3AE109E35E84a4EA7b0aF6C2106ec3b9283AAD",
+    "guardian": "0x538A02240095aB5DD28e8C4001B545aa57226C89",
+    "guardianExpiresAt": 1798477402,
+    "sentinel": "0x538A02240095aB5DD28e8C4001B545aa57226C89",
+    "canary": "0x538A02240095aB5DD28e8C4001B545aa57226C89",
+    "bonds": [
+      "50000",
+      "200000",
+      "400000"
+    ],
+    "fees": [
+      "10000",
+      "20000"
+    ],
+    "minDeposit": "20000",
+    "times": {
+      "proposerAge": 600,
+      "stakeAge": 300,
+      "reviewS": 300,
+      "reviewR": 300,
+      "reviewG": 300,
+      "voteS": 600,
+      "voteR": 600,
+      "voteG": 600,
+      "voteF": 600,
+      "timelockT0": 300,
+      "timelockT1": 300,
+      "timelockT2": 420,
+      "timelockT3": 600,
+      "flagWindow": 600,
+      "grace": 1800,
+      "cooldown": 300,
+      "swing": 60,
+      "raiseInterval": 300
+    },
+    "fromBlock": 76481840,
+    "deployTxs": {
+      "governor": "0x38fffa755f67048b9403ffbd52aa6ce1e69dae705ef455bbb9f7e5b3fcf08e5c",
+      "params": "0x3010db2ac2f4bf0cdb27687e996d098e305fc261d65d8572647a7012998ffaaa",
+      "releases": "0x5d5972f888a81ae285999a340d8279a624208db30dc097fa7f2120e4b9d6b750",
+      "book": "0x029e4fbdc252a93882361ee388eefb28eb3ad254546b93824788490f6e59a7ff",
+      "snapshot": "0x6c019348c1d0aad9209519145d14b7c0063b71028f6e24bba58df714ad107d29",
+      "timelock": "0x5ea2211d289087471cbf23cc38d21e8edd4cc6e026a821b7dc96abeee86a7712",
+      "adopt": "0xfc2144019e251696aea5c1ff962f535c4620c137f5c5a711fb8bbb00b4000b07"
+    }
+  },
+  "staleDrawReseeds": true,
+  "crossCheckRpc": "https://base-sepolia-rpc.publicnode.com",
+  "confirmations": 2,
+  "verifierStakeUsdc": 0.2,
+  "verifierMinAgeSec": 300,
+  "providerDisputeStakeUsdc": 0.05,
+  "launchLimits": {
+    "maxJobUsdc": 2,
+    "maxSessionHoldUsdc": 2,
+    "maxEscrowBalanceUsdc": 100,
+    "maxStakePerWalletUsdc": 100
+  },
+  "fromBlock": 76481840,
+  "bootstrap": [
+    "/dns4/ark-workstation.tail635da0.ts.net/tcp/8443/wss/p2p/12D3KooWNo78qkLcuTMrtD3TzfG8ueMHtwuPaKKiXPEvy37fbEzN"
+  ],
+  "relayers": [],
+  "relayersNote": "Pinned gas relayers (multiaddrs ending in /p2p/<peerId>), read by GasRouter as cfg.relayers. Empty = discover relayers over the DHT (random pick, 2-relayer fan-out for critical ops, self-paid fallback). Fill in once a public relayer is up.",
+  "bootstrapNote": "Seed nodes for this network (multiaddrs ending in /p2p/<peer id>). Empty until the first public seed (Darren's PC) is up; nodes also rejoin from their saved peer store and fall back to the public libp2p bootstrap nodes.",
+  "note": "Base Sepolia TESTNET, 2026-12-25: full current contract set from governance-g1 85c76da (core incl. PeerKeyVerifier 0x72aEbc295fc24baFF680A3DbfAb8886004e70C3a + governed lane G stack), deployed with node/scripts/gov-sim/lifecycle.mjs MODE=live PHASES=deploy. Short testnet governance times; tipBps 200. Arbiter = deployer (launch guard), mock sequencer feed. Smoke-tested on-chain: provider register + 0.05 stake, 0.01 USDC job created/committed/released (Paid), governance reads.",
+  "deprecated": [
+    {
+      "registry": "0xc0F6f3096ae4e253A132A19D5790bC0a280Fe102",
+      "reputation": "0xe9E30C79A8F7C66c263B64b0C4DC6f0419e25918",
+      "escrow": "0xD1C4D0D17cF2Bdf084845DdCB9e785879eb97dE9",
+      "appeals": "0xc664ff4380600cE2359037Cf2D4f97d9cc97b975",
+      "ratings": "0xDAEA3DF11AD4C6234e0d3B3f9e47945F9b34d0Ed",
+      "deployBlock": 70923910,
+      "deployedAt": "2026-12-12T20:17:59.759Z",
+      "deployTxs": {
+        "registry": "0x99adc34f4a997088a7247779c3a19e3afd6f48f3dcecb3c4f7e4539655254084",
+        "reputation": "0xc4ecc6173ee1170a9fe819093a33e15eea39b83eee0d08ef6eb1d63d2d0abc55",
+        "escrow": "0x293eb7c73f9dbea9dcf8a7211c284e9494449933ef781cd8a016539aa5facfdf",
+        "appeals": "0x2040908e2e9e9ddbf4288c4845d22fafc992f4fb57e4ee2c39ce00e781f745d5",
+        "ratings": "0x0c84c95b84974ee1bcaf187568cbb6bf6d1d3e5ad1bceaf05a4440282522c495"
+      },
+      "governance": {
+        "governor": "0x0B9239b35Ae096a48Ca04F6b2E7D3630C0cffFcC",
+        "timelock": "0xFdC560aBb42007B32336f15F958D877f36F351E2",
+        "params": "0xb19695c1351A3a043acA98eaEBC47fbE2bCA53fd",
+        "releases": "0xbFaDF81122B6a79a2AD66FE85Bf268F281dED871",
+        "book": "0x42Ae39844af8d20Ad3a6dEdD27c48028e2EcB8A0",
+        "snapshot": "0x65FB252758156B5c479c4af2448DF491EcA456C1",
+        "fromBlock": 70924245,
+        "deployTxs": {
+          "governor": "0xf713addfaad14bce3644f8784b5419195716b42e18d5fa32f83ad3bdf9dbdb2e",
+          "params": "0x80bc86746db9eda3e07eb7b02b9e2154b845419ddfcce350f7925d96d4c83aac",
+          "releases": "0x539b5651950e792281a48fd9ef103847700a05e714334c8966841eb3175355d4",
+          "book": "0x77fe795e00e10a095f0eccfea650a815eabc636b9a3d97169cd79acb43f78376",
+          "snapshot": "0x8a00f931e5f4bbbdb8de036a4276a4ffec76342956db475926f0f2346874c1ec",
+          "timelock": "0xc0ef698ced558cd00bcb959f72aa5561e94cdf35a6d84c7332061dce4b1583c6",
+          "adopt": "0x7117edf2eab622bd876192a817dd4cc5fa21fdf2c92e05c1e8057af433516683"
+        }
+      },
+      "tipBps": 200,
+      "note": "Dec 12 lane G governed set (lifecycle set; a pilot-time vote later raised tipBps to 240). Replaced 2026-12-25 by the current-code governed set."
+    },
+    {
+      "registry": "0xC73fC2909B55d543EC8608CA23af18C10DE15Fa4",
+      "reputation": "0x74aD8d044b38aCa0ff3F20d506fae9717531b439",
+      "escrow": "0x3198C5B55191e1EA04B4219ef914513987374c7F",
+      "appeals": "0x0863C5aAc1913634BF5d3208d4cc6b162C82A3c2",
+      "ratings": "0x711F51FdfC9738AbA5B56bE5a962A82267797C34",
+      "deployBlock": 70985436,
+      "deployedAt": "2026-12-12T23:43:04.672Z",
+      "deployTxs": {
+        "registry": "0x5249d05aba0a897dd0c92b0fb1b91b0ae7914f03ca2dedb109723f28fb7e3ddd",
+        "reputation": "0x3c27a0de8392df4e0c31111d54adb54e2c1aaa78c096538729a542883ac32ec3",
+        "escrow": "0xe540208b46ec9f00f34d30c70876cfc676a957188d7d14af8e2a109e9fc6ff7b",
+        "appeals": "0x5d1e9b2b3d474ea8b5c230280a22cd1304c0ed4c190317b1f169d19e6ab73d27",
+        "ratings": "0xf1799ef60c2ab4167ef55547feb92adefaf39ddd738ab163b0c005738d08575d"
+      },
+      "governance": {
+        "governor": "0x9f56018E38eC4a9DCe5A6DE384C657CBb884178C",
+        "timelock": "0xDC68ccF8e102677fEdca3ee7fb67320A84bCeEcb",
+        "params": "0x2cb954e1171d71d9109FED2229B59d9425fCF698",
+        "releases": "0xa986028202F99CfFCa40aC767c2192862d4B294A",
+        "book": "0xBe111eEC4969c845F4F7dfFA53e0b79dcc825B49",
+        "snapshot": "0xE4b5E3555298a9E3bC0C462C3E1E20D8c90A3190",
+        "fromBlock": 70985795,
+        "deployTxs": {
+          "governor": "0x81ffb54b0b6182e26daf31daff20c2b6eabd1456af86cd80023ebacba46ebecb",
+          "params": "0x1f01806b29dfe580d77e8be5431a29f3529fe78b344e386949f4eb36eab201ff",
+          "releases": "0x2d3beeea61cd3b5b338a34a5cf55300ffc2544da0b7671e780296e4a00ff9d99",
+          "book": "0x6db7680d68b12a8d688a7f85c439f6390a667cd1cd48c0c6d2d56371402ae054",
+          "snapshot": "0x5eb164b301f61e61084a3f33087838a3f5a2c19354dc56f1ca2167cdf589b530",
+          "timelock": "0x34149e2431890aef9363deadcf3de9812324acd852d78082fc3cb3517a120180",
+          "adopt": "0x460569a0b7c8463c5f26a804c1a34bfb83de8c6e0e4feb2585c070775f26e919"
+        }
+      },
+      "note": "Dec 12 G-10 hunter-run governed set (separate deployment for the live hunter test). Superseded 2026-12-25."
+    },
+    {
+      "registry": "0xb4477bE9fFdda1d98840c42A6db7cBe358eAe92C",
+      "reputation": "0x315e3D96B644314B510f4d6d96b26940A2543a35",
+      "escrow": "0x403Fe392Dcf0A0F0578e500A15053962D6454CB4",
+      "appeals": "0x428A7f68f1b466F3981db3C612ec4E8DFb09206e",
+      "ratings": "0x7002a1d518a289B92d1516aa7A8780b3e30b6d3f",
+      "deployBlock": 70820649,
+      "deployedAt": "2026-12-12T14:33:29.511Z",
+      "deployTxs": {
+        "registry": "0xdc0fc8fcc8021d69f3007b661e9dbcd670bd4e166219a374aff8e09a070a6757",
+        "reputation": "0x7038389e2db2672554b036ed02d68722792d7e8ddef07eb923fae2de40dad8ad",
+        "escrow": "0x0cda0b9ee674095080f7befac093010daec196ff31244d57a483bce6ff2f22b8",
+        "appeals": "0x99e071b951caa64e88ff562833c4a8ac8c17d583ce8f37e5a4c0bf4e81857a4c",
+        "ratings": "0x09e6c68b6fd9339f68df07830d0773a5c667cfcbbc4a1520525306fd11954eda"
+      },
+      "note": "Dec 12 contract-batch set (owner = deployer, no governance). Replaced 2026-12-12 by the lane G governed set; the longrun verifiers left 0.5 test USDC each staked here (7 d unbonding)."
+    },
+    {
+      "registry": "0x47B31C68F9B84783a8102A3c19c538EA9Ce2Dc97",
+      "reputation": "0xD5c3E81011E8c47f9DEd8b83f101C03836b303ce",
+      "escrow": "0x97b1d97F8863F975BD4E7D60Aa1E024d1251B485",
+      "appeals": "0xB63D5B847A5aDFc5Db55327B63E80725845E24DE",
+      "ratings": "0x610836c04035C5e759E62BFCF37a8073E91BB6d8",
+      "deployBlock": 68112669,
+      "deployedAt": "2026-12-06T08:06:50.867Z",
+      "deployTxs": {
+        "registry": "0xe3d13a54452f9f4fa2e18bf764639d86b3783193754ff12c10d804917659c4b1",
+        "reputation": "0x09ceea1142611bb957110e37fbfc5565efa5fc5566a31b59616c9e38466dcef1",
+        "escrow": "0x957aefd2e1f35140c231b38613103684ef07cf4d4139d03cdb2b5346fe5f7434",
+        "appeals": "0xbc20480854f3139c1237e48464d6ef7e991cc0c5eafc786ac3179a88e556f9a7",
+        "ratings": "0x0231afcf501a0bfae648bc71a4c5a81342ead82662048b6d63e2bf61846a1e8e"
+      },
+      "note": "Dec 6 set (F-1..F-6 review fixes, before the audit contract batch). Replaced 2026-12-12."
+    },
+    {
+      "registry": "0xDFfcE49fBFA9EdA323ef4B5a9f048edb4AbF6af2",
+      "reputation": "0xb7017aD3b180B8f8a8135Ff4AD483F1d1bD9c1F3",
+      "escrow": "0xE86779cC6c5Da41976d1F6c571B45eF7c98c5045",
+      "ratings": "0x7099b5B6D6D54b3b21F990Cba9d8AA682938A345",
+      "why": "2026-12-03 10:44 CST set (block 66971931): ABI older than the current node (no VerdictAppeals / appeal path, no per-job dispute terms); superseded by the 2026-12-06 set; do not use"
+    },
+    {
+      "registry": "0x2a36ac98dAd82d43AF3b2f3751958Ce558206C4a",
+      "reputation": "0x3bc8Ee5771269CC31577Db0B47987693a5885a9d",
+      "escrow": "0xF0aE6fb1eeB86d9b6Fa19Cf74ccD7DD03d5d30b4",
+      "ratings": "0xBb1961916d1A1ee7b3C6c8353490874C973fCB1a",
+      "why": "2026-12-03 09:45 CST set (block 66954191): disputes assumed a verifier exists in pools over 256 slots and an empty verifier draw split 50/50 without a verdict (outside audit #9); superseded by the 10:44 CST set; do not use"
+    },
+    {
+      "registry": "0xaBb63e68767651d1666604Ab33E77Edc179eAdB4",
+      "reputation": "0x922D4c44e8F86A6f015ab270bAE2d6C2e1be7b6b",
+      "escrow": "0x798Ba9110FE7B01A300B90451f9E7711FB52dFda",
+      "ratings": "0x2CdEeD018125165Ef4A7E9CeDe6577A118FAF0eA",
+      "why": "2026-12-03 08:07 CST set (block 66924715): no launch limits or pause; superseded by the 09:45 CST set; do not use"
+    },
+    {
+      "registry": "0xa65D215f99498fe16B9912E699BCEdad906Fc279",
+      "reputation": "0x574d3425DaDC21493efF39381592f5243cACc688",
+      "escrow": "0x013bb9a8595F2fB77A6CC1c64F3b4797aC3091b2",
+      "ratings": "0x8E58D03ddFfE0CBEA96E4B2644E634A9964bbd3B",
+      "why": "2026-12-03 01:23 CST set: disputes did not require a provider deposit (unstaked provider: verifier fee came out of the buyer escrow) and verifierStake had no floor; do not use"
+    },
+    {
+      "registry": "0x2bB7Aa436D065D0540F4a60DE2D6bAE2c312B861",
+      "reputation": "0x3653ebD355776E962D8cBFEEe76bb70F18AABEda",
+      "escrow": "0x55EbEc56c3A2dd5F578Aa4e95a6E1AEEc050cb7e",
+      "ratings": "0x7910aACfE6E375529f62781f66797a6Cc12721A3",
+      "why": "pre-2026-12-03 contracts: a verifier-pool member could reshuffle the pool between the challenge seed and assignVerifier (swap-remove); do not use"
+    },
+    {
+      "registry": "0x2470d035A16DC3dA886D95DEc71e6a8c1772333d",
+      "reputation": "0x66c34F2C3284643245F79e88c4874c141d9cd504",
+      "escrow": "0x0c8D1953f67FAA68B12FD5eE04B2928eC40175f7",
+      "why": "pre-audit contracts with known free-compute / fund-theft bugs; do not use"
+    }
+  ],
+  "ownerNote": "Core contracts are owned by ParamRegistry (governance). The deployer kept no admin role; guardian (veto-only, expires) = deployer on testnet."
+}

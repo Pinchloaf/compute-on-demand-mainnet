@@ -1,0 +1,8 @@
+{"id":"qa-000","cat":"qa","label":"q15_boxcpu","text":"The capital of France is Paris, known for its iconic Eiffel Tower and Notre-Dame Cathedral.","finish_reason":"stop","tokens":22}
+{"id":"qa-001","cat":"qa","label":"q15_boxcpu","text":"The capital of Japan is Tokyo, known for its vibrant culture and famous landmarks like the Tokyo Tower.","finish_reason":"stop","tokens":21}
+{"id":"qa-002","cat":"qa","label":"q15_boxcpu","text":"The capital of Brazil is Brasília, which is known for its futuristic architecture and is considered one of the most impressive cities in the world.","finish_reason":"stop","tokens":29}
+{"id":"qa-003","cat":"qa","label":"q15_boxcpu","text":"The capital of Kenya is Nairobi, known for its vibrant culture and diverse population.","finish_reason":"stop","tokens":17}
+{"id":"qa-004","cat":"qa","label":"q15_boxcpu","text":"The capital of Canada is Ottawa, known for its vibrant cultural scene and the Rideau Canal, a UNESCO World Heritage site.","finish_reason":"stop","tokens":26}
+{"id":"qa-005","cat":"qa","label":"q15_boxcpu","text":"The capital of Australia is Canberra, and one interesting fact is that it was designed to be a city that could accommodate people from all over the country, not just the capital.","finish_reason":"stop","tokens":36}
+{"id":"qa-006","cat":"qa","label":"q15_boxcpu","text":"The capital of Egypt is Cairo, known for its historic sites like the Pyramids of Giza and the Sphinx.","finish_reason":"stop","tokens":24}
+{"id":"qa-007","cat":"qa","label":"q15_boxcpu","text":"The capital of Norway is Oslo, known for its vibrant arts scene and the iconic Oslo Opera House.","finish_reason":"stop","tokens":21}

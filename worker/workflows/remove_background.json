@@ -1,0 +1,6 @@
+{
+  "_comment": "Best-effort template for WAS Node Suite's rembg node. UNTESTED against a real ComfyUI: open this workflow in ComfyUI on the worker PC, adjust node/inputs to the background-removal node you have installed, export it in API format, and keep \"{{input_image}}\" and \"{{rembg_node}}\" placeholders.",
+  "1": { "class_type": "LoadImage", "inputs": { "image": "{{input_image}}" } },
+  "2": { "class_type": "{{rembg_node}}", "inputs": { "images": ["1", 0], "transparency": true, "model": "u2net", "post_processing": false, "only_mask": false, "alpha_matting": false, "alpha_matting_foreground_threshold": 240, "alpha_matting_background_threshold": 10, "alpha_matting_erode_size": 10, "background_color": "none" } },
+  "3": { "class_type": "PreviewImage", "inputs": { "images": ["2", 0] } }
+}

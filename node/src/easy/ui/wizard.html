@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compute on Demand setup</title>
+<style>
+  :root { --bg:#0f1115; --card:#181b22; --line:#2a2f3a; --text:#e8eaf0; --mute:#9aa3b2; --acc:#4f8cff; --ok:#38c172; --warn:#f0b429; --bad:#ef5350; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, Segoe UI, sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width: 720px; margin: 0 auto; padding: 28px 18px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; } .sub { color: var(--mute); margin: 0 0 22px; }
+  section { background: var(--card); border:1px solid var(--line); border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+  h2 { font-size: 18px; margin: 0 0 10px; }
+  label { display:block; margin: 12px 0 4px; color: var(--mute); font-size: 13px; }
+  input[type=text], input[type=password], input[type=number] { width:100%; padding:9px 11px; border-radius:8px; border:1px solid var(--line); background:#0d0f13; color:var(--text); font-size:15px; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  button { background: var(--acc); color:white; border:0; border-radius:8px; padding:10px 22px; font-size:16px; cursor:pointer; }
+  button.sec { background: transparent; border:1px solid var(--line); color: var(--text); font-size:14px; padding:8px 14px; }
+  button:disabled { opacity:.5; cursor: default; }
+  .msg { margin-top:12px; padding:10px 12px; border-radius:8px; display:none; white-space:pre-wrap; }
+  .msg.err { display:block; background: #3a1d1d; color: #ffb4b4; } .msg.ok { display:block; background:#173323; color:#b8f0cc; } .msg.info { display:block; background:#1c2433; color:#c9d8f5; }
+  table { width:100%; border-collapse: collapse; margin-top: 8px; font-size: 14px; } td { padding: 6px 4px; border-bottom: 1px solid var(--line); vertical-align: top; } td:first-child { color: var(--mute); width: 42%; }
+  code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; word-break: break-all; }
+  .small { font-size:13px; color: var(--mute); } a { color: #8fb5ff; }
+  details { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 12px; }
+  summary { cursor: pointer; color: var(--mute); }
+  .nav { display:flex; justify-content: flex-end; margin-top: 18px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Compute on Demand setup</h1>
+  <p class="sub" id="netSub">Buy and sell AI compute by chatting with your model in LM Studio. Test network only (Base Sepolia, no real money).</p>
+  <section id="mainnetBox" style="display:none;border-color:var(--warn)">
+    <h2>Base mainnet: real money</h2>
+    <p>This release uses <b>real USDC and real Base ETH on Base mainnet</b>. Coins spent or lost here are real.</p>
+    <ul class="small" id="capsList"></ul>
+    <p class="small"><b>Only hold coins you can afford to lose</b>, and keep more coins in the wallet than you plan to spend, so fees and dispute bonds are covered.</p>
+    <p class="small">Withdrawing / cashing out sends USDC to your withdraw address and needs a tiny amount of <b>Base ETH</b> in that wallet for gas.</p>
+  </section>
+  <section id="updateBox" style="display:none;border-color:var(--acc)">
+    <h2>Software update</h2>
+    <p id="updText"></p>
+    <table id="updTable"></table>
+    <div id="updPassWrap" style="display:none"><label>Owner passphrase</label><input type="password" id="updPass" autocomplete="current-password"></div>
+    <div class="row" style="margin-top:12px" id="updBtns"><button id="updApprove">Approve update</button> <button class="sec" id="updDecline">Decline</button></div>
+    <p class="small">Nothing is installed unless you approve it here. Your AI chat cannot approve updates.</p>
+    <div class="msg" id="updMsg"></div>
+  </section>
+
+  <section id="main">
+    <h2 id="title">Set up this PC</h2>
+    <p class="small" id="detecting">Looking for LM Studio...</p>
+    <table id="summary"></table>
+    <p class="small">By clicking <b>Confirm</b> you approve these defaults. Job inputs come from strangers on the network. You can pause, stop or uninstall at any time. Your AI chat can never change the withdraw address or raise these limits.</p>
+
+    <div id="payBox">
+      <label for="payout"><b>Withdraw address (0x…)</b></label>
+      <input type="text" id="payout" placeholder="0x..." autocomplete="off" spellcheck="false">
+      <p class="small">Where withdrawals go: <b>your own</b> wallet address on Base (MetaMask, Coinbase Wallet, Rabby, ...). Type or paste it yourself. It is fixed when your wallets are created; changing it later is an owner action on this PC.</p>
+    </div>
+    <p class="small" id="payLocked" style="display:none"></p>
+
+    <details id="adv">
+      <summary>Customize / Advanced</summary>
+      <label>LM Studio server address</label><input type="text" id="lmsUrl" placeholder="http://127.0.0.1:1234" autocomplete="off">
+      <label>LM Studio API token (only if "Require Authentication" is on)</label><input type="password" id="lmsKey" autocomplete="off" placeholder="leave empty if not needed">
+      <div class="row" style="margin-top:12px">
+        <label style="margin:0"><input type="checkbox" id="mBuy"> Buy</label>
+        <label style="margin:0"><input type="checkbox" id="mSell"> Sell</label>
+      </div>
+      <label><input type="checkbox" id="idleOnly"> Only sell while I am away from this PC (idle 5+ minutes)</label>
+      <p class="small" style="margin-top:14px" id="capsLabel">Spending limits for your chat (test USDC):</p>
+      <div class="row">
+        <div style="flex:1"><label>Per day</label><input type="number" id="capDay" step="0.01" min="0"></div>
+        <div style="flex:1"><label>Per job</label><input type="number" id="capJob" step="0.01" min="0"></div>
+        <div style="flex:1"><label>Approved for escrow</label><input type="number" id="capAllow" step="0.01" min="0"></div>
+      </div>
+      <label id="autoL"><input type="checkbox" id="auto" checked> Start selling automatically when I log in</label>
+      <div id="passBox">
+        <label>Owner passphrase (optional, 8+ characters). If you skip it, you will be asked to create one the first time you change the withdraw address, raise limits or export a key.</label>
+        <input type="password" id="pass" autocomplete="new-password" placeholder="leave empty to skip">
+        <label>Repeat passphrase</label><input type="password" id="pass2" autocomplete="new-password">
+      </div>
+      <div id="existPassBox" style="display:none">
+        <label>Your owner passphrase (needed to add selling or change the setup)</label>
+        <input type="password" id="existPass" autocomplete="current-password">
+      </div>
+    </details>
+
+    <div class="msg" id="msg"></div>
+    <div class="nav"><button id="confirm">Confirm</button></div>
+  </section>
+
+  <section id="doneBox" style="display:none">
+    <h2>All set</h2>
+    <div id="doneText"></div>
+    <ol>
+      <li><b>Restart LM Studio</b> (or in a chat open the right-hand <b>Program</b> panel and switch on <code>mcp/compute-on-demand</code>).</li>
+      <li>Pick a model that supports tools and start a new chat.</li>
+      <li>Try: <i>"Use compute-on-demand: what's my seller status and wallet balance?"</i></li>
+    </ol>
+    <p class="small" id="fundNote">Test funds are requested in the background on Base Sepolia. Your chat can also call <code>testnet_faucet</code>.</p>
+    <details><summary>Owner settings</summary>
+      <div id="newPassWrap" style="display:none">
+        <p class="small">No owner passphrase was set during setup. Create one to protect owner changes.</p>
+        <label>New owner passphrase (8+ characters)</label><input type="password" id="np1" autocomplete="new-password">
+        <label>Repeat passphrase</label><input type="password" id="np2" autocomplete="new-password">
+        <div class="row" style="margin-top:10px"><button class="sec" id="npBtn">Create owner passphrase</button></div>
+      </div>
+      <div id="ownerWrap">
+        <label>New withdraw address</label><input type="text" id="oPay" placeholder="0x..." autocomplete="off">
+        <label>New spending limits (per day / per job / approved)</label>
+        <div class="row"><input type="number" id="oDay" step="0.01" style="flex:1"><input type="number" id="oJob" step="0.01" style="flex:1"><input type="number" id="oAllow" step="0.01" style="flex:1"></div>
+        <label>Owner passphrase</label><input type="password" id="oPass" autocomplete="current-password">
+        <div class="row" style="margin-top:10px"><button class="sec" id="oPayBtn">Change withdraw address</button><button class="sec" id="oCapBtn">Change limits</button></div>
+      </div>
+      <div class="msg" id="oMsg"></div>
+    </details>
+    <div class="nav" style="margin-top:14px"><button class="sec" id="again">Change setup</button> <button id="finish" style="margin-left:10px">Finish</button></div>
+  </section>
+</main>
+<script>
+const TOKEN = new URLSearchParams(location.search).get("t") || sessionStorage.getItem("codt");
+if (TOKEN) { sessionStorage.setItem("codt", TOKEN); history.replaceState(null, "", "/"); }
+const $ = (id) => document.getElementById(id);
+const api = async (method, p, body) => {
+  const r = await fetch(p, { method, headers: { "x-cod-token": TOKEN, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json().catch(() => ({ error: "bad response" }));
+  if (!r.ok || j.error) throw new Error(j.error || ("HTTP " + r.status));
+  return j;
+};
+const msg = (id, text, kind = "err") => { const m = $(id); m.className = "msg " + (text ? kind : ""); m.textContent = text || ""; };
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+let D = null, S = null;
+const isMainnet = () => !!(S && S.network && S.network.mainnet);
+function applyNetworkText() {
+  if (!isMainnet()) return;
+  const c = S.network.softLaunchCaps || {};
+  $("netSub").textContent = "Buy and sell AI compute by chatting with your model in LM Studio. Base mainnet: real USDC and Base ETH.";
+  $("mainnetBox").style.display = "";
+  $("capsList").innerHTML = "<li>Soft-launch limits: at most " + esc(c.maxJobUsdc) + " USDC per job, " + esc(c.maxSessionHoldUsdc) + " USDC per session hold, " + esc(c.maxEscrowBalanceUsdc) + " USDC total in escrow, " + esc(c.maxStakePerWalletUsdc) + " USDC stake per wallet.</li>";
+  $("capsLabel").textContent = "Spending limits for your chat (real USDC):";
+  $("fundNote").textContent = "Send real USDC on Base to your buyer wallet to buy jobs, and keep a little Base ETH in each wallet for gas. Withdrawing / cashing out needs a tiny amount of Base ETH for gas.";
+  document.title = "Compute on Demand setup (Base mainnet)";
+}
+let UPD = null;
+function renderUpdate() {
+  const u = (S && S.updates) || null;
+  UPD = u;
+  const show = !!(u && u.pending);
+  $("updateBox").style.display = show ? "" : "none";
+  if (!show) return;
+  const decided = u.ownerDecision;
+  $("updText").textContent = decided === "approve" ? "You approved release v" + u.pendingVersion + ". It is applied by the background seller." : decided === "decline" ? "You declined release v" + u.pendingVersion + ". It will not be installed." : u.staged ? "A new release was endorsed by governance and downloaded and checked. Approve it to install it, or decline." : "A new release was endorsed by governance, but it is not downloaded and checked yet, so it cannot be approved.";
+  $("updTable").innerHTML = [["Installed release", "v" + esc(u.currentVersion)], ["New release", "v" + esc(u.pendingVersion)], ["Release hash", '<span class="mono">' + esc(u.releaseHash || "") + "</span>"]].map(([a, b]) => "<tr><td>" + a + "</td><td>" + b + "</td></tr>").join("");
+  $("updPassWrap").style.display = D && D.ownerPassphraseSet ? "" : "none";
+  $("updBtns").style.display = decided === "approve" ? "none" : "";
+  $("updApprove").disabled = !u.staged;
+}
+async function decideUpdate(decision) {
+  try {
+    const r = await api("POST", "/api/updates/decide", { version: UPD.pendingVersion, decision, passphrase: $("updPass") ? $("updPass").value : "" });
+    if ($("updPass")) $("updPass").value = "";
+    S = await api("GET", "/api/state"); renderUpdate(); msg("updMsg", r.note, "ok");
+  } catch (e) { msg("updMsg", e.message); }
+}
+$("updApprove").onclick = () => decideUpdate("approve");
+$("updDecline").onclick = () => decideUpdate("decline");
+// refresh the update prompt while the page is open (the background seller checks the chain)
+setInterval(async () => { try { if (!TOKEN) return; S = await api("GET", "/api/state"); renderUpdate(); } catch {} }, 30000);
+function modeText(m) { return m && m.buy && m.sell ? "Buy and sell" : m && m.sell ? "Sell only" : "Buy only"; }
+function renderSummary() {
+  const sell = $("mSell").checked, buy = $("mBuy").checked;
+  const L = D.sellerLimits, c = D.buyerCaps;
+  const rows = [];
+  rows.push(["LM Studio", D.lmStudio.detected ? "found at " + esc(D.lmStudio.url) + (D.lmStudio.models.length ? " (loaded: " + D.lmStudio.models.map(esc).join(", ") + ")" : D.lmStudio.authRequired ? " (asks for an API token: add it under Customize / Advanced)" : "") : "not found" + (sell ? " (selling waits until its server runs)" : "")]);
+  rows.push(["Mode", esc(modeText({ buy, sell })) + (D.modeAuto && !D.configured ? ' <span class="small">(automatic: buy and sell when LM Studio is running, otherwise buy only)</span>' : "")]);
+  if (buy) rows.push(["Your chat can spend", "up to $" + esc($("capDay").value || c.dailySpendCapUsd) + " per day, $" + esc($("capJob").value || c.maxJobUsd) + " per job, $" + esc($("capAllow").value || c.allowanceCapUsd) + " approved for escrow (" + (isMainnet() ? "real USDC" : "test USDC") + ")"]);
+  if (sell) rows.push(["Selling", esc((L.allowedJobTypes || []).join(" + ")) + ", at most " + esc(L.maxConcurrentJobs) + " job at a time, " + esc(L.maxJobsPerDay) + " jobs per day, lowest price " + esc(L.minAskRatio) + "x list price"]);
+  rows.push(["Network", isMainnet() ? "Base mainnet (real USDC and Base ETH)" : "Base Sepolia test network only"]);
+  $("summary").innerHTML = rows.map(([a, b]) => "<tr><td>" + a + "</td><td>" + b + "</td></tr>").join("");
+}
+async function load() {
+  D = await api("GET", "/api/defaults");
+  S = await api("GET", "/api/state");
+  $("detecting").textContent = "";
+  applyNetworkText();
+  renderUpdate();
+  $("mBuy").checked = !!D.mode.buy; $("mSell").checked = !!D.mode.sell;
+  if (D.lmStudio.url) $("lmsUrl").value = D.lmStudio.url;
+  $("capDay").value = D.buyerCaps.dailySpendCapUsd; $("capJob").value = D.buyerCaps.maxJobUsd; $("capAllow").value = D.buyerCaps.allowanceCapUsd;
+  $("autoL").style.display = D.autostartSupported ? "" : "none";
+  $("auto").checked = D.autostart !== false;
+  $("payout").value = ""; // never prefilled
+  if (D.payoutSet) {
+    $("payBox").style.display = "none";
+    $("payLocked").style.display = "";
+    $("payLocked").innerHTML = "Withdraw address: <span class=\"mono\">" + esc(D.payoutAddress) + "</span> (locked; change it under Owner settings)";
+    $("title").textContent = "Setup is already done";
+  }
+  $("passBox").style.display = D.ownerPassphraseSet ? "none" : "";
+  $("existPassBox").style.display = D.ownerPassphraseSet ? "" : "none";
+  renderSummary();
+}
+["mBuy", "mSell", "capDay", "capJob", "capAllow"].forEach((id) => $(id).addEventListener("input", renderSummary));
+$("confirm").onclick = async () => {
+  msg("msg", "Setting up...", "info"); $("confirm").disabled = true;
+  try {
+    const body = { buy: $("mBuy").checked, sell: $("mSell").checked, idleOnly: $("idleOnly").checked, autostart: $("auto").checked,
+      caps: { dailySpendCapUsd: $("capDay").value, maxJobUsd: $("capJob").value, allowanceCapUsd: $("capAllow").value } };
+    if (!D.payoutSet) body.address = $("payout").value;
+    if ($("lmsUrl").value && $("lmsUrl").value !== (D.lmStudio.url || "")) body.lmStudioUrl = $("lmsUrl").value;
+    if ($("lmsKey").value) { body.lmStudioApiKey = $("lmsKey").value; if (!body.lmStudioUrl && $("lmsUrl").value) body.lmStudioUrl = $("lmsUrl").value; }
+    if (!D.ownerPassphraseSet && $("pass").value) { body.passphrase = $("pass").value; body.passphrase2 = $("pass2").value; }
+    if (D.ownerPassphraseSet && $("existPass").value) body.existingPassphrase = $("existPass").value;
+    const r = await api("POST", "/api/confirm", body);
+    $("pass").value = $("pass2").value = $("existPass").value = "";
+    showDone(r);
+  } catch (e) { msg("msg", e.message); }
+  $("confirm").disabled = false;
+};
+function showDone(r) {
+  $("main").style.display = "none";
+  $("doneBox").style.display = "";
+  const w = r.wallets || {};
+  $("doneText").innerHTML = "<p>Mode: <b>" + esc(modeText(r.mode)) + "</b><br>Withdraw address: <span class=\"mono\">" + esc(r.payoutAddress) + "</span>" +
+    (w.buyer ? "<br>Buyer wallet: <span class=\"mono\">" + esc(w.buyer) + "</span>" : "") + (w.seller ? "<br>Seller wallet: <span class=\"mono\">" + esc(w.seller) + "</span>" : "") +
+    "<br>LM Studio connection: " + esc((r.mcp && r.mcp.file) || "") + "</p>";
+  $("newPassWrap").style.display = r.ownerPassphraseSet ? "none" : "";
+  $("ownerWrap").style.display = r.ownerPassphraseSet ? "" : "none";
+  const c = D ? D.buyerCaps : {};
+  $("oDay").value = c.dailySpendCapUsd ?? ""; $("oJob").value = c.maxJobUsd ?? ""; $("oAllow").value = c.allowanceCapUsd ?? "";
+}
+$("npBtn").onclick = async () => { try { await api("POST", "/api/owner/passphrase", { passphrase: $("np1").value, passphrase2: $("np2").value }); $("np1").value = $("np2").value = ""; $("newPassWrap").style.display = "none"; $("ownerWrap").style.display = ""; msg("oMsg", "Owner passphrase created.", "ok"); } catch (e) { msg("oMsg", e.message); } };
+$("oPayBtn").onclick = async () => { try { await api("POST", "/api/owner/payout", { address: $("oPay").value, passphrase: $("oPass").value }); msg("oMsg", "Withdraw address changed.", "ok"); } catch (e) { msg("oMsg", e.message); } };
+$("oCapBtn").onclick = async () => { try { await api("POST", "/api/owner/caps", { passphrase: $("oPass").value, dailySpendCapUsd: $("oDay").value, maxJobUsd: $("oJob").value, allowanceCapUsd: $("oAllow").value }); msg("oMsg", "Spending limits changed.", "ok"); } catch (e) { msg("oMsg", e.message); } };
+$("again").onclick = async () => { $("doneBox").style.display = "none"; $("main").style.display = ""; await load(); };
+$("finish").onclick = async () => { await api("POST", "/api/finish", {}).catch(() => {}); document.querySelector("main").innerHTML = "<h1>Done</h1><p>You can close this tab. Restart LM Studio and start chatting.</p>"; };
+(async () => {
+  if (!TOKEN) { document.querySelector("main").innerHTML = "<p>Open the setup from the Start menu (Compute on Demand Setup).</p>"; return; }
+  try {
+    await load();
+    if (D.configured && S.done) { /* stay on the one screen so the owner can change mode / LM Studio */ }
+  } catch (e) { msg("msg", e.message); }
+})();
+</script>
+</body>
+</html>

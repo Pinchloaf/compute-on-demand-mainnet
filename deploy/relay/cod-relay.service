@@ -1,0 +1,22 @@
+[Unit]
+Description=compute-on-demand public relay / bootstrap (cod-node starter)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=codrelay
+EnvironmentFile=/etc/cod-relay.env
+WorkingDirectory=/opt/cod
+ExecStart=/usr/bin/node /opt/cod/node/src/cli.js starter --port 8787
+Restart=always
+RestartSec=5
+# hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/cod-relay
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

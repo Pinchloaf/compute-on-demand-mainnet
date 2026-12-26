@@ -1,0 +1,23 @@
+// chaos helper: a buyer process that prints "FUNDED <jobId>" as soon as its escrow is locked (so the driver can kill it)
+import fs from "node:fs";
+import path from "node:path";
+import { createCodNode } from "../../src/p2p.js";
+import { contracts, usd } from "../../src/chain.js";
+import { AgentWallet } from "../../src/wallet.js";
+import { Buyer } from "../../src/buyer.js";
+import { chainFrom, fund, readJson } from "./node.mjs";
+const [DIR, peerId, tool] = process.argv.slice(2);
+const { chain, cfg } = await chainFrom(DIR);
+const home = path.join(DIR, `buyer-c3-${Date.now()}`);
+const p2p = await createCodNode({ home: path.join(home, "p2p"), listen: ["/ip4/127.0.0.1/tcp/0"], mdns: false, lan: true, bootstrap: readJson(path.join(DIR, "starter.json")).boot });
+const wallet = new AgentWallet({ home: path.join(home, "wallet"), env: { COD_KEYSTORE_SCRYPT_N: "1024" } });
+await wallet.create({ ownerPassphrase: "launch-buyer-pass", payoutAddress: "0x00000000000000000000000000000000DA77E400", caps: { dailySpendCapUsd: 1000, maxJobUsd: 1, allowanceCapUsd: 100 } });
+const signer = await wallet.signer(chain);
+await fund(chain, cfg, signer, 20);
+const buyer = new Buyer({ p2p, wallet, chain, cfg, log: (m) => console.log(m) });
+await buyer.start();
+const end = Date.now() + 60000;
+while (Date.now() < end && ![...buyer.offers.values()].some((o) => o.peerId === peerId)) await new Promise((r) => setTimeout(r, 250));
+const r = await buyer.runJob(tool, { messages: [{ role: "user", content: "chaos c3" }], max_tokens: 16 }, { disputable: false, pick: (l) => l.find((x) => x.peerId === peerId) || null, onUpdate: (u) => u.jobId && console.log(`FUNDED ${u.jobId}`) });
+console.log("DONE", r.status);
+process.exit(0);

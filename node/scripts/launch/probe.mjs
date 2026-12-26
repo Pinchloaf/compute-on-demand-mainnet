@@ -1,0 +1,12 @@
+import path from "node:path";
+import fs from "node:fs";
+import { createCodNode, TOPICS } from "../../src/p2p.js";
+const DIR = process.argv[2];
+const boot = JSON.parse(fs.readFileSync(path.join(DIR, "starter.json"))).boot;
+const n = await createCodNode({ listen: ["/ip4/127.0.0.1/tcp/0"], mdns: false, lan: true, bootstrap: boot });
+const seen = {};
+for (const t of [TOPICS.offers, TOPICS.market]) n.subscribe(t, (m, from) => { const k = `${t}:${m.kind}`; seen[k] = (seen[k] || 0) + 1; });
+await new Promise((r) => setTimeout(r, 15000));
+const ps = n.node.services.pubsub;
+console.log(JSON.stringify({ seen, conns: n.node.getConnections().map((c) => c.remotePeer.toString().slice(-6)), meshOffers: ps.getMeshPeers ? ps.getMeshPeers(TOPICS.offers).length : null, subs: ps.getSubscribers ? ps.getSubscribers(TOPICS.offers).length : null }));
+await n.stop(); process.exit(0);

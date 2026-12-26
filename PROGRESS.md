@@ -1,0 +1,2 @@
+- 15:58 CST LIVE: LC-3 release approve + V2 implementation test OK, live 2-of-3 appeal OK. Arbiter step hit a duplicate-send revert (first assign landed, retry reverted "no draw pending"); driver made idempotent; run-4 resumes (arbiter overturn, C-05, RT, pilot).
+- 16:23 CST LIVE: C-05 expiry OK (stale assign tx 0xad21d67f...9061, reseeded, then new verifier), RT probes OK (8/8), longrun nodes restarted. Pilot vote starting (run-8).

@@ -1,0 +1,47 @@
+[profile.default]
+src = "src"
+test = "test"
+script = "script"
+out = "artifacts"
+cache_path = "forge-cache"
+libs = []
+solc_version = "0.8.28"
+optimizer = true
+optimizer_runs = 200
+via_ir = true
+evm_version = "cancun"
+
+# invariant tests without an inline config (lane C C-12): 64 x 120 calls per run in the normal suite
+[profile.default.invariant]
+runs = 64
+depth = 120
+
+[rpc_endpoints]
+anvil = "http://127.0.0.1:8545"
+base_sepolia = "https://sepolia.base.org"
+
+# C-12 (lane C): deep money-conservation run, about 100k handler calls: FOUNDRY_PROFILE=deep forge test --match-contract LaneCInvariantTest
+[profile.deep.invariant]
+runs = 850
+depth = 120
+
+[lint]
+lint_on_build = false
+
+# RT4-01: the ported Ed25519 verifier is stack-heavy and only compiles with the legacy pipeline; it is a separate
+# contract (PeerKeyVerifier), so nothing compiled with via_ir imports it (ProviderRegistry calls it through an interface).
+[[profile.default.additional_compiler_profiles]]
+name = "legacy"
+via_ir = false
+
+[[profile.default.compilation_restrictions]]
+paths = "src/lib/{Ed25519,Sha512}.sol"
+via_ir = false
+
+[[profile.default.compilation_restrictions]]
+paths = "src/PeerKeyVerifier.sol"
+via_ir = false
+
+[[profile.default.compilation_restrictions]]
+paths = "test/PeerKey.t.sol"
+via_ir = false

@@ -1,0 +1,150 @@
+// Exact model ids per capability, auto-detected from the local backends:
+//   LLM   - LM Studio /v1/models (+ /api/v0/models: quantization, context length, arch)
+//   image - ComfyUI /object_info: CheckpointLoaderSimple checkpoints, LoraLoader LoRAs
+//   audio - Whisper-compatible /v1/models
+// Offers (gossip) and DHT records carry these; buyers bid for a model or for constraints
+// (family, min params, min context, quant, min resolution); the provider pins the exact model id
+// in the job args, so it is part of the on-chain specHash and a verifier re-runs the same model.
+
+export const MODEL_TOOLS = { llm_chat: "llm", generate_image: "image", transcribe_audio: "audio" };
+export const modelKind = (tool) => MODEL_TOOLS[tool] || null;
+
+/** DHT-safe slug: lower case, no file extension, [a-z0-9._-] only. */
+export function slug(id) {
+  return String(id || "")
+    .toLowerCase()
+    .replace(/\.(safetensors|ckpt|gguf|pt|pth|bin)$/, "")
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80);
+}
+const FAMILIES = ["qwen", "llama", "mistral", "mixtral", "gemma", "phi", "deepseek", "command-r", "yi", "falcon", "gpt-oss"];
+export function llmFamily(id, arch) {
+  const s = String(id).toLowerCase();
+  return FAMILIES.find((f) => s.includes(f)) || (arch ? String(arch).replace(/\d+$/, "") : "unknown");
+}
+/** "qwen2.5-7b-instruct" -> 7, "llama-3.2-1b" -> 1, "mixtral-8x7b" -> 56. */
+export function paramsB(id) {
+  const s = String(id).toLowerCase();
+  const moe = s.match(/(\d+)x(\d+(?:\.\d+)?)b\b/);
+  if (moe) return Number(moe[1]) * Number(moe[2]);
+  const m = s.match(/(?:^|[-_ .])(\d+(?:\.\d+)?)b(?:\b|[-_])/);
+  return m ? Number(m[1]) : null;
+}
+const quantFromId = (id) => (String(id).match(/\b(q\d(?:_[a-z0-9]+)*|f16|fp16|bf16|int4|int8|awq|gptq)\b/i) || [])[1]?.toUpperCase() || null;
+export function imageFamily(id) {
+  const s = String(id).toLowerCase();
+  if (s.includes("flux")) return "flux";
+  if (/sd3|sd_3|stable-diffusion-3/.test(s)) return "sd3";
+  if (/xl|sdxl|pony|illustrious/.test(s)) return "sdxl";
+  return "sd1.5";
+}
+const MAX_RES = { flux: 1536, sd3: 1536, sdxl: 1536, "sd1.5": 768 };
+
+/**
+ * Model catalog from probeAll() results. `config.backends.<b>.offerModels` (array of ids) limits
+ * what is offered; `perf` holds measured tokens/s per LLM id.
+ */
+export function modelCatalog(backends = {}, config = {}, perf = {}) {
+  const B = config.backends || {};
+  const only = (b, ids) => (Array.isArray((B[b] || {}).offerModels) && B[b].offerModels.length ? ids.filter((id) => B[b].offerModels.includes(id)) : ids);
+  const out = { llm: [], image: [], audio: [] };
+  const lm = backends.lmstudio || {};
+  if (lm.ok) {
+    for (const id of only("lmstudio", lm.models || [])) {
+      const d = (lm.details || {})[id] || {};
+      out.llm.push({ id, family: llmFamily(id, d.arch), paramsB: paramsB(id), quant: d.quant || quantFromId(id), contextLength: d.contextLength || null, tokensPerSec: perf[id] != null ? Math.round(perf[id] * 10) / 10 : null });
+    }
+  }
+  const cf = backends.comfyui || {};
+  if (cf.ok && (cf.features || []).includes("txt2img")) {
+    for (const id of only("comfyui", cf.models || [])) {
+      const family = imageFamily(id);
+      out.image.push({ id, family, maxResolution: MAX_RES[family], loras: (cf.loras || []).slice(0, 20) });
+    }
+  }
+  const wh = backends.whisper || {};
+  if (wh.ok) for (const id of only("whisper", wh.models || [])) out.audio.push({ id });
+  return out;
+}
+/** DHT keys /cod/llm/<slug>, /cod/image/<slug>, /cod/audio/<slug>. */
+export function modelKeys(catalog = {}) {
+  const keys = [];
+  for (const kind of ["llm", "image", "audio"]) for (const m of catalog[kind] || []) keys.push(`/cod/${kind}/${slug(m.id)}`);
+  return keys;
+}
+export const modelKey = (tool, id) => `/cod/${modelKind(tool)}/${slug(id)}`;
+
+/** Normalize a buyer's model constraint (bid field `want`). */
+export function normalizeWant(w = {}) {
+  if (!w || typeof w !== "object") return {};
+  const out = {};
+  if (typeof w.model === "string" && w.model) out.model = w.model.slice(0, 200);
+  if (typeof w.family === "string" && w.family) out.family = w.family.toLowerCase().slice(0, 40);
+  if (typeof w.quant === "string" && w.quant) out.quant = w.quant.toUpperCase().slice(0, 20);
+  for (const k of ["minParamsB", "minContext", "minResolution"]) if (Number(w[k]) > 0) out[k] = Number(w[k]);
+  if (typeof w.lora === "string" && w.lora) out.lora = w.lora.slice(0, 200);
+  return out;
+}
+/** Does a model entry satisfy the constraint? Returns null or a reason string. */
+export function unmet(m, want = {}) {
+  if (!m) return "no model";
+  if (want.model && m.id !== want.model && slug(m.id) !== slug(want.model)) return `model ${m.id} != ${want.model}`;
+  if (want.family && m.family !== want.family) return `family ${m.family} != ${want.family}`;
+  if (want.quant && String(m.quant || "").toUpperCase() !== want.quant) return `quant ${m.quant} != ${want.quant}`;
+  if (want.minParamsB && !(m.paramsB >= want.minParamsB)) return `params ${m.paramsB ?? "?"}B < ${want.minParamsB}B`;
+  if (want.minContext && !(m.contextLength >= want.minContext)) return `context ${m.contextLength ?? "?"} < ${want.minContext}`;
+  if (want.minResolution && !(m.maxResolution >= want.minResolution)) return `max resolution ${m.maxResolution} < ${want.minResolution}`;
+  if (want.lora && !(m.loras || []).includes(want.lora)) return `LoRA ${want.lora} not installed`;
+  return null;
+}
+/**
+ * Pick the model this provider would run for a job: an explicit args.model / want.model must be
+ * offered; otherwise the configured default if it satisfies the constraint, else the first that does.
+ */
+export function pickModel(catalog, tool, args = {}, want = {}, defaults = {}) {
+  const kind = modelKind(tool);
+  if (!kind) return null;
+  const list = catalog[kind] || [];
+  const w = { ...normalizeWant(want) };
+  if (args.model) w.model = args.model;
+  if (tool === "generate_image") {
+    const side = Math.max(Number(args.width) || 0, Number(args.height) || 0);
+    if (side > (w.minResolution || 0)) w.minResolution = side;
+  }
+  const ok = list.filter((m) => !unmet(m, w));
+  if (!ok.length) return null;
+  const def = defaults[kind] && ok.find((m) => m.id === defaults[kind]);
+  return def || ok[0];
+}
+/** Short label for logs / the dashboard. */
+export function modelLabel(m) {
+  if (!m) return "";
+  if (m.paramsB != null || m.contextLength) return `${m.id} (${[m.paramsB != null ? m.paramsB + "B" : null, m.quant, m.contextLength ? Math.round(m.contextLength / 1024) + "k ctx" : null, m.tokensPerSec ? m.tokensPerSec + " tok/s" : null].filter(Boolean).join(", ")})`;
+  if (m.family) return `${m.id} (${m.family}, max ${m.maxResolution}px${m.loras && m.loras.length ? ", LoRAs: " + m.loras.join(" ") : ""})`;
+  return m.id;
+}
+
+/**
+ * GPU-2 (Z640 GTX 1070 run): is an offer's GPU claim consistent with its own measured LLM speed? `gpus` in an offer is
+ * self-reported (nvidia-smi on the provider, or anything a dishonest provider writes); `tokensPerSec` is the provider's
+ * measured end-to-end rate. A provider whose llama-server silently fell back to the CPU (CUDA missing, -ngl 0,
+ * CUDA_VISIBLE_DEVICES empty) still lists its card. Measured on the Z640 (decode tok/s, GPU vs 12-core Xeon CPU):
+ * 1.5B 121 vs 23, 4B 58 vs 9.9, 7B Q8 24 vs 3.3, 12B 25 vs 3.8, i.e. GPU >= ~170/paramsB (12B hybrid ~300) and CPU <= ~46/paramsB.
+ * Flag models where a GPU is claimed but the advertised rate is CPU-class (< 60/paramsB). Informational: an honest
+ * offer is never hidden, and a provider lying about BOTH fields is only caught by the buyer's own timing (docs/gpu-provider.md).
+ */
+export const GPU_MIN_TPS_PER_B = 60;
+export function gpuClaimCheck(offer) {
+  const gpus = (offer && Array.isArray(offer.gpus) && offer.gpus) || [];
+  const llm = (offer && offer.models && Array.isArray(offer.models.llm) && offer.models.llm) || [];
+  if (!gpus.some((g) => Number(g && g.vramGb) > 0)) return { claimsGpu: false, suspect: [] };
+  const suspect = [];
+  for (const m of llm) {
+    const p = Number(m && m.paramsB != null ? m.paramsB : paramsB(m && m.id));
+    const t = Number(m && m.tokensPerSec);
+    if (!(p > 0) || !(t > 0)) continue;
+    if (t < GPU_MIN_TPS_PER_B / p) suspect.push({ model: m.id, tokensPerSec: t, paramsB: p, expectedMinGpuTps: Math.round((GPU_MIN_TPS_PER_B / p) * 10) / 10 });
+  }
+  return { claimsGpu: true, suspect };
+}

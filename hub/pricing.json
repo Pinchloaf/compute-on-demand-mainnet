@@ -1,0 +1,205 @@
+{
+  "version": 1,
+  "currency": "USD",
+  "assetDecimals": 6,
+  "serviceName": "Compute on Demand",
+  "resourceDescription": "GPU and CPU jobs (image generation, upscaling, background removal, local LLM chat, transcription, fixed CPU utilities) run on a network of volunteer PCs. Pay per job with x402 USDC or prepaid credits.",
+  "tags": [
+    "gpu",
+    "compute",
+    "image-generation",
+    "llm",
+    "transcription"
+  ],
+  "networkDefault": "eip155:84532",
+  "assetByNetwork": {
+    "eip155:84532": {
+      "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+      "name": "USDC",
+      "version": "2",
+      "label": "Base Sepolia USDC (testnet)"
+    },
+    "eip155:8453": {
+      "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "name": "USDC",
+      "version": "2",
+      "label": "Base mainnet USDC (OFF unless COD_X402_ALLOW_MAINNET=true)"
+    }
+  },
+  "platformPayoutAddress": "0x90503aa561aAFb274Bf59bDc5b014A406Bf375b3",
+  "facilitatorDefault": "https://x402.org/facilitator",
+  "maxTimeoutSeconds": 120,
+  "tipPercent": 2,
+  "tipAddress": "0x90503aa561aAFb274Bf59bDc5b014A406Bf375b3",
+  "tipNote": "A small tip on every paid job goes to the platform operator's address. It is included in the job price (not added on top) and shown as its own line on every quote and receipt. Free-tier and self-served jobs carry no tip.",
+  "limits": {
+    "perMinute": 60,
+    "dailySpendUsd": 10,
+    "signupsPerIpPerDay": 5,
+    "maxInputBytes": 8000000,
+    "maxResultBytes": 12000000,
+    "maxQueueDepth": 500,
+    "maxWaitSeconds": 120
+  },
+  "freeTier": {
+    "jobsPerDay": 10,
+    "maxImageSide": 512,
+    "maxSteps": 20,
+    "maxTokens": 256,
+    "maxAudioSeconds": 60,
+    "tools": [
+      "generate_image",
+      "llm_chat",
+      "run_cpu_task",
+      "remove_background",
+      "transcribe_audio"
+    ],
+    "providerSubsidyUsd": 0
+  },
+  "payouts": {
+    "minWithdrawUsd": 1,
+    "earningsHoldHours": 24,
+    "mode": "dry-run",
+    "network": "eip155:84532"
+  },
+  "verification": {
+    "spotCheckRate": 0.05,
+    "minReputation": 0.3,
+    "startReputation": 0.6
+  },
+  "tools": {
+    "list_tools": {
+      "usd": 0,
+      "title": "List tools and prices",
+      "description": "Free catalog of compute tools, prices, limits and payment options."
+    },
+    "generate_image": {
+      "usd": 0.004,
+      "usdPerMegapixelStep": 0.0004,
+      "usdMax": 0.05,
+      "timeLimitSec": 180,
+      "requires": {
+        "backend": "comfyui",
+        "minVramGb": 8
+      },
+      "title": "Generate image",
+      "description": "Text-to-image with Stable Diffusion/SDXL on a ComfyUI GPU worker. Returns a PNG. Args: prompt, negative_prompt, width/height (256-1536, multiples of 64), steps (1-50), seed, model (optional checkpoint name).",
+      "justify": "Base $0.004 + $0.0004 per megapixel-step: 512x512x20 = about $0.0061, 1024x1024x30 = about $0.0166."
+    },
+    "upscale_image": {
+      "usd": 0.006,
+      "usdPerOutputMegapixel": 0.002,
+      "usdMax": 0.04,
+      "timeLimitSec": 180,
+      "requires": {
+        "backend": "comfyui",
+        "minVramGb": 6
+      },
+      "title": "Upscale image",
+      "description": "Upscale a PNG/JPEG 2x or 4x with an ESRGAN-family model on a ComfyUI worker. Args: image_base64, scale (2|4). Input up to 2048px per side.",
+      "justify": "Base $0.006 + $0.002 per output megapixel."
+    },
+    "remove_background": {
+      "usd": 0.004,
+      "timeLimitSec": 90,
+      "requires": {
+        "backend": "comfyui",
+        "minVramGb": 4,
+        "feature": "rembg"
+      },
+      "title": "Remove background",
+      "description": "Cut out the subject of an image and return a transparent PNG. Args: image_base64. Needs a worker with a background-removal node installed in ComfyUI.",
+      "justify": "Single fast model pass."
+    },
+    "llm_chat": {
+      "usd": 0.0005,
+      "usdPer1kTokens": 0.0004,
+      "usdMax": 0.02,
+      "timeLimitSec": 180,
+      "requires": {
+        "backend": "lmstudio"
+      },
+      "title": "Local LLM chat",
+      "description": "Chat completion on an open-weights model served by LM Studio on a worker PC. Args: messages [{role, content}], model (optional), max_tokens (1-4096, priced up front), temperature. Do not send secrets: prompts run on third-party PCs.",
+      "justify": "Priced on max_tokens up front: $0.0005 + $0.0004/1k tokens, capped at $0.02."
+    },
+    "transcribe_audio": {
+      "usd": 0.001,
+      "usdPerMinute": 0.003,
+      "usdMax": 0.1,
+      "timeLimitSec": 300,
+      "requires": {
+        "backend": "whisper"
+      },
+      "title": "Transcribe audio",
+      "description": "Speech-to-text with Whisper on a worker PC. Args: audio_base64 (wav/mp3/m4a, up to 8 MB), duration_seconds (used for pricing), language (optional). Audio runs on third-party PCs.",
+      "justify": "$0.003/min, half of hosted Whisper API list price."
+    },
+    "run_cpu_task": {
+      "usd": 0.0005,
+      "timeLimitSec": 30,
+      "requires": {
+        "backend": "cpu"
+      },
+      "title": "Run fixed CPU task",
+      "description": "Run one predefined, deterministic CPU utility on a worker: task = sha256 | text_stats | json_canonicalize, input = text (up to 1 MB). No arbitrary code.",
+      "justify": "Tiny CPU job; mostly a test and verification tool."
+    }
+  },
+  "hosting": {
+    "note": "Agent hosting: rent a sandboxed container on a provider PC by the minute. Opt-in for providers (separate consent).",
+    "usdPerHourBase": 0.005,
+    "usdPerVcpuHour": 0.01,
+    "usdPerGbRamHour": 0.005,
+    "usdPerGpuHour": 0.12,
+    "usdPerGbDiskHour": 0.0002,
+    "minMinutes": 5,
+    "maxMinutes": 480,
+    "limits": {
+      "maxCpus": 16,
+      "maxRamGb": 64,
+      "maxGpus": 2,
+      "maxDiskGb": 100
+    },
+    "heartbeatTimeoutSec": 90,
+    "startTimeoutSec": 180,
+    "stopGraceSec": 60,
+    "images": {
+      "node:22-bookworm-slim": {
+        "description": "Node.js 22 agent runtime (npm, no build tools)",
+        "gpu": false
+      },
+      "python:3.12-slim": {
+        "description": "Python 3.12 agent runtime (pip)",
+        "gpu": false
+      },
+      "nvidia/cuda:12.6.3-runtime-ubuntu24.04": {
+        "description": "CUDA 12.6 runtime for GPU agents",
+        "gpu": true
+      }
+    },
+    "networkPolicies": {
+      "none": "No network at all (default).",
+      "allowlist": "HTTP/HTTPS only, through the worker's egress proxy, to the domains you list. LAN/private ranges always blocked. Rate-limited.",
+      "internet": "HTTP/HTTPS to any public host through the egress proxy. LAN/private ranges, SMTP and raw sockets blocked. Rate-limited."
+    },
+    "defaultNetwork": "none",
+    "egress": {
+      "ports": [
+        80,
+        443
+      ],
+      "maxConnectionsPerMinute": 60,
+      "maxMbPerSession": 2048
+    },
+    "exec": {
+      "maxOutputBytes": 65536,
+      "maxTimeoutSec": 600,
+      "perMinute": 30,
+      "maxArgvBytes": 16384
+    },
+    "abuse": {
+      "strikesToBan": 3
+    }
+  }
+}

@@ -1,0 +1,451 @@
+{
+ "abi": [
+  {
+   "type": "constructor",
+   "inputs": [
+    {
+     "name": "escrow_",
+     "type": "address",
+     "internalType": "contract IEscrowJobs"
+    },
+    {
+     "name": "registry_",
+     "type": "address",
+     "internalType": "contract IRegistryView"
+    },
+    {
+     "name": "minRatedAmount_",
+     "type": "uint128",
+     "internalType": "uint128"
+    },
+    {
+     "name": "maxWeightPerJob_",
+     "type": "uint128",
+     "internalType": "uint128"
+    },
+    {
+     "name": "maxWeightPerBuyer_",
+     "type": "uint128",
+     "internalType": "uint128"
+    },
+    {
+     "name": "diversityMinStake_",
+     "type": "uint256",
+     "internalType": "uint256"
+    },
+    {
+     "name": "rateWindow_",
+     "type": "uint64",
+     "internalType": "uint64"
+    }
+   ],
+   "stateMutability": "nonpayable"
+  },
+  {
+   "type": "function",
+   "name": "DOMAIN_SEPARATOR",
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "",
+     "type": "bytes32",
+     "internalType": "bytes32"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "FULL_AFTER",
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "",
+     "type": "uint8",
+     "internalType": "uint8"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "RATE_TYPEHASH",
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "",
+     "type": "bytes32",
+     "internalType": "bytes32"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "aggs",
+   "inputs": [
+    {
+     "name": "",
+     "type": "address",
+     "internalType": "address"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "weight",
+     "type": "uint128",
+     "internalType": "uint128"
+    },
+    {
+     "name": "weightedStars",
+     "type": "uint128",
+     "internalType": "uint128"
+    },
+    {
+     "name": "ratings",
+     "type": "uint32",
+     "internalType": "uint32"
+    },
+    {
+     "name": "raters",
+     "type": "uint32",
+     "internalType": "uint32"
+    },
+    {
+     "name": "ignored",
+     "type": "uint32",
+     "internalType": "uint32"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "counted",
+   "inputs": [
+    {
+     "name": "",
+     "type": "address",
+     "internalType": "address"
+    },
+    {
+     "name": "",
+     "type": "address",
+     "internalType": "address"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "",
+     "type": "uint128",
+     "internalType": "uint128"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "diverseProviders",
+   "inputs": [
+    {
+     "name": "",
+     "type": "address",
+     "internalType": "address"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "",
+     "type": "uint32",
+     "internalType": "uint32"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "diversityMinStake",
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "",
+     "type": "uint256",
+     "internalType": "uint256"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "escrow",
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "",
+     "type": "address",
+     "internalType": "contract IEscrowJobs"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "maxWeightPerBuyer",
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "",
+     "type": "uint128",
+     "internalType": "uint128"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "maxWeightPerJob",
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "",
+     "type": "uint128",
+     "internalType": "uint128"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "minRatedAmount",
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "",
+     "type": "uint128",
+     "internalType": "uint128"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "rate",
+   "inputs": [
+    {
+     "name": "jobId",
+     "type": "uint256",
+     "internalType": "uint256"
+    },
+    {
+     "name": "stars",
+     "type": "uint8",
+     "internalType": "uint8"
+    },
+    {
+     "name": "noteHash",
+     "type": "bytes32",
+     "internalType": "bytes32"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "",
+     "type": "uint256",
+     "internalType": "uint256"
+    }
+   ],
+   "stateMutability": "nonpayable"
+  },
+  {
+   "type": "function",
+   "name": "rateWindow",
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "",
+     "type": "uint64",
+     "internalType": "uint64"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "rateWithSig",
+   "inputs": [
+    {
+     "name": "jobId",
+     "type": "uint256",
+     "internalType": "uint256"
+    },
+    {
+     "name": "stars",
+     "type": "uint8",
+     "internalType": "uint8"
+    },
+    {
+     "name": "noteHash",
+     "type": "bytes32",
+     "internalType": "bytes32"
+    },
+    {
+     "name": "sig",
+     "type": "bytes",
+     "internalType": "bytes"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "",
+     "type": "uint256",
+     "internalType": "uint256"
+    }
+   ],
+   "stateMutability": "nonpayable"
+  },
+  {
+   "type": "function",
+   "name": "ratedBefore",
+   "inputs": [
+    {
+     "name": "",
+     "type": "address",
+     "internalType": "address"
+    },
+    {
+     "name": "",
+     "type": "address",
+     "internalType": "address"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "",
+     "type": "bool",
+     "internalType": "bool"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "ratingOf",
+   "inputs": [
+    {
+     "name": "",
+     "type": "uint256",
+     "internalType": "uint256"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "",
+     "type": "uint8",
+     "internalType": "uint8"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "registry",
+   "inputs": [],
+   "outputs": [
+    {
+     "name": "",
+     "type": "address",
+     "internalType": "contract IRegistryView"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "function",
+   "name": "score",
+   "inputs": [
+    {
+     "name": "provider",
+     "type": "address",
+     "internalType": "address"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "weight",
+     "type": "uint256",
+     "internalType": "uint256"
+    },
+    {
+     "name": "weightedStars",
+     "type": "uint256",
+     "internalType": "uint256"
+    },
+    {
+     "name": "ratings",
+     "type": "uint256",
+     "internalType": "uint256"
+    },
+    {
+     "name": "raters",
+     "type": "uint256",
+     "internalType": "uint256"
+    },
+    {
+     "name": "ignored",
+     "type": "uint256",
+     "internalType": "uint256"
+    }
+   ],
+   "stateMutability": "view"
+  },
+  {
+   "type": "event",
+   "name": "Rated",
+   "inputs": [
+    {
+     "name": "jobId",
+     "type": "uint256",
+     "indexed": true,
+     "internalType": "uint256"
+    },
+    {
+     "name": "provider",
+     "type": "address",
+     "indexed": true,
+     "internalType": "address"
+    },
+    {
+     "name": "buyer",
+     "type": "address",
+     "indexed": true,
+     "internalType": "address"
+    },
+    {
+     "name": "stars",
+     "type": "uint8",
+     "indexed": false,
+     "internalType": "uint8"
+    },
+    {
+     "name": "amount",
+     "type": "uint256",
+     "indexed": false,
+     "internalType": "uint256"
+    },
+    {
+     "name": "weight",
+     "type": "uint256",
+     "indexed": false,
+     "internalType": "uint256"
+    },
+    {
+     "name": "noteHash",
+     "type": "bytes32",
+     "indexed": false,
+     "internalType": "bytes32"
+    }
+   ],
+   "anonymous": false
+  }
+ ]
+}

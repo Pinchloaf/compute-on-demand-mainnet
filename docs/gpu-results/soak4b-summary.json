@@ -1,0 +1,11 @@
+{
+ "model": "4b",
+ "minutes": 20,
+ "ok": 216,
+ "fail": 0,
+ "latP50": 11193,
+ "latP95": 11213,
+ "perStreamTokPerS_first3rd": 35.7,
+ "last3rd": 35.7,
+ "alive": true
+}

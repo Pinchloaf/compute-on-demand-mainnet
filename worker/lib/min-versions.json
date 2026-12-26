@@ -1,0 +1,150 @@
+{
+  "_comment": "Container-stack version floors for hosting (fix-ops-w1, D-01/D-02 + AMD). A version is patched when its major.minor line has a fixed entry and it is >= that entry, or its line is newer than every listed line. 'refuse' entries disable hosting (runc) or GPU hosting (toolkits); 'warn' entries are shown but do not block. Checked against the advisories on 2026-12-12; update with each new advisory (release checklist).",
+  "checkedAt": "2026-12-12",
+  "runc": {
+    "refuse": [
+      {
+        "id": "GHSA-xr7r-f8xq-vfvv",
+        "cves": [
+          "CVE-2024-21626"
+        ],
+        "what": "Leaky Vessels: leaked fd gives a working directory on the host (container escape)",
+        "fixed": [
+          "1.1.12"
+        ],
+        "url": "https://github.com/opencontainers/runc/security/advisories/GHSA-xr7r-f8xq-vfvv"
+      },
+      {
+        "id": "GHSA-9493-h29p-rfm2",
+        "cves": [
+          "CVE-2025-31133"
+        ],
+        "what": "masked-path abuse via mount races (container escape)",
+        "fixed": [
+          "1.2.8",
+          "1.3.3",
+          "1.4.0-rc.3"
+        ],
+        "url": "https://github.com/opencontainers/runc/security/advisories/GHSA-9493-h29p-rfm2"
+      },
+      {
+        "id": "GHSA-qw9x-cqr3-wc7r",
+        "cves": [
+          "CVE-2025-52565"
+        ],
+        "what": "/dev/console bind-mount races (container escape)",
+        "fixed": [
+          "1.2.8",
+          "1.3.3",
+          "1.4.0-rc.3"
+        ],
+        "url": "https://github.com/opencontainers/runc/security/advisories/GHSA-qw9x-cqr3-wc7r"
+      },
+      {
+        "id": "GHSA-cgrx-mc8f-2prm",
+        "cves": [
+          "CVE-2025-52881"
+        ],
+        "what": "procfs write redirects / LSM label bypass (container escape)",
+        "fixed": [
+          "1.2.8",
+          "1.3.3",
+          "1.4.0-rc.3"
+        ],
+        "url": "https://github.com/opencontainers/runc/security/advisories/GHSA-cgrx-mc8f-2prm"
+      }
+    ],
+    "warn": [
+      {
+        "id": "GHSA-xjvp-4fhw-gc47",
+        "cves": [],
+        "what": "image with a /dev symlink can delete/create files on the host (advisory: not exploitable under Docker)",
+        "fixed": [
+          "1.3.6",
+          "1.4.3",
+          "1.5.0-rc.3"
+        ],
+        "url": "https://github.com/opencontainers/runc/security/advisories/GHSA-xjvp-4fhw-gc47"
+      },
+      {
+        "id": "GHSA-g2c3-j8g3-7gpw",
+        "cves": [],
+        "what": "host bind-mount across checkpoint/restore (needs runc checkpoint + restore, which the worker never runs)",
+        "fixed": [
+          "1.3.7",
+          "1.4.4",
+          "1.5.3",
+          "1.6.0-rc.2"
+        ],
+        "url": "https://github.com/opencontainers/runc/security/advisories/GHSA-g2c3-j8g3-7gpw"
+      }
+    ]
+  },
+  "nvidiaContainerToolkit": {
+    "refuse": [
+      {
+        "id": "NVIDIA a_id 5582",
+        "cves": [
+          "CVE-2024-0132"
+        ],
+        "what": "TOCTOU: crafted image reaches the host filesystem",
+        "fixed": [
+          "1.16.2"
+        ],
+        "url": "https://nvidia.custhelp.com/app/answers/detail/a_id/5582"
+      },
+      {
+        "id": "NVIDIA a_id 5616",
+        "cves": [
+          "CVE-2025-23359"
+        ],
+        "what": "bypass of the CVE-2024-0132 fix",
+        "fixed": [
+          "1.17.4"
+        ],
+        "url": "https://nvidia.custhelp.com/app/answers/detail/a_id/5616"
+      },
+      {
+        "id": "NVIDIA a_id 5659",
+        "cves": [
+          "CVE-2025-23266",
+          "CVE-2025-23267"
+        ],
+        "what": "NVIDIAScape: hook runs container-controlled code as root; update-ldcache link following",
+        "fixed": [
+          "1.17.8"
+        ],
+        "url": "https://nvidia.custhelp.com/app/answers/detail/a_id/5659"
+      },
+      {
+        "id": "NVIDIA a_id 5850",
+        "cves": [
+          "CVE-2026-24260"
+        ],
+        "what": "TOCTOU race during GPU container start (code execution, privilege escalation)",
+        "fixed": [
+          "1.19.1"
+        ],
+        "url": "https://nvidia.custhelp.com/app/answers/detail/a_id/5850"
+      }
+    ],
+    "warn": []
+  },
+  "rocm": {
+    "refuse": [
+      {
+        "id": "AMD-SB-6028",
+        "cves": [
+          "CVE-2026-0459"
+        ],
+        "what": "AMD graphics vulnerabilities (Nov 2026 bulletin); ROCm 7.1 is the listed ROCm mitigation",
+        "fixed": [
+          "7.1.0"
+        ],
+        "url": "https://www.amd.com/en/resources/product-security/bulletin/amd-sb-6028.html"
+      }
+    ],
+    "warn": [],
+    "kernelDriverNote": "AMD-SB-6028 also lists amdgpu kernel-driver bugs (e.g. CVE-2026-40680 use-after-free, fixed in Radeon Software for Linux 26.13; latest Linux mitigation 26.14). The kernel driver version cannot be read reliably from userspace, so it is a warning: keep amdgpu-dkms / the distro kernel current."
+  }
+}

@@ -1,0 +1,135 @@
+{
+ "tests": [
+  {
+   "name": "D1 prompt >> context is refused (HTTP 4xx), server survives",
+   "ok": true,
+   "detail": {
+    "status": 400,
+    "msg": "request (39992 tokens) exceeds the available context size (4096 tokens), try inc"
+   }
+  },
+  {
+   "name": "D2 max_tokens=10M: bounded by context (finish length) or aborted by client, server survives",
+   "ok": true,
+   "detail": {
+    "status": 200,
+    "completion_tokens": 187,
+    "finish": "stop"
+   }
+  },
+  {
+   "name": "D3 64 concurrent requests on 2 slots: all queued and answered, no crash",
+   "ok": true,
+   "detail": {
+    "ok": 64,
+    "statuses": [
+     200
+    ],
+    "wallS": 51
+   }
+  },
+  {
+   "name": "D4 crafted prompt (1 token repeated 3000x) handled, server alive",
+   "ok": true,
+   "detail": {
+    "status": 200
+   }
+  },
+  {
+   "name": "D4 crafted prompt (emoji/zwj) handled, server alive",
+   "ok": true,
+   "detail": {
+    "status": 400
+   }
+  },
+  {
+   "name": "D4 crafted prompt (nul+ctrl) handled, server alive",
+   "ok": true,
+   "detail": {
+    "status": 200
+   }
+  },
+  {
+   "name": "D4 crafted prompt (huge single word) handled, server alive",
+   "ok": true,
+   "detail": {
+    "status": 200
+   }
+  },
+  {
+   "name": "D4 crafted prompt (bad utf8 surrogates) handled, server alive",
+   "ok": true,
+   "detail": {
+    "status": 400
+   }
+  },
+  {
+   "name": "D4 crafted prompt (deep json-ish) handled, server alive",
+   "ok": true,
+   "detail": {
+    "status": 200
+   }
+  },
+  {
+   "name": "D4 crafted prompt (special tokens) handled, server alive",
+   "ok": true,
+   "detail": {
+    "status": 200
+   }
+  },
+  {
+   "name": "D5 VRAM fully taken by another process, then a large request: server answers or fails cleanly (not wedged)",
+   "ok": true,
+   "detail": {
+    "vramUsedMiB": 3617,
+    "status": 400,
+    "serverAlive": true
+   }
+  },
+  {
+   "name": "D5b server still serving after VRAM returned",
+   "ok": true,
+   "detail": {}
+  },
+  {
+   "name": "D6 7B Q8 @ ctx 32768 -fit off: fails fast or adapts, GPU not wedged",
+   "ok": true,
+   "detail": {
+    "loaded": false,
+    "exited": {
+     "code": 1,
+     "signal": null
+    },
+    "secs": 4,
+    "vramMiB": 3
+   }
+  },
+  {
+   "name": "D6 7B Q8 @ ctx 32768 (fit default): fails fast or adapts, GPU not wedged",
+   "ok": true,
+   "detail": {
+    "loaded": false,
+    "exited": {
+     "code": 1,
+     "signal": null
+    },
+    "secs": 3,
+    "vramMiB": 3
+   }
+  },
+  {
+   "name": "D7 GPU memory fully released after all of the above",
+   "ok": true,
+   "detail": {
+    "usedMiB": 3
+   }
+  },
+  {
+   "name": "D8 no NVIDIA Xid / NVRM errors in dmesg during the DoS tests",
+   "ok": true,
+   "detail": {
+    "lines": []
+   }
+  }
+ ]
+}

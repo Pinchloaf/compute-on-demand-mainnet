@@ -1,0 +1,16 @@
+# S-01: dependency bumps arrive as reviewed PRs, never within 7 days of a release (hijacked versions are usually pulled by then).
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /node
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

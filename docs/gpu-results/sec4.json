@@ -1,0 +1,32 @@
+{
+ "T1_slots1": {
+  "ttftSameMs": 2238.8,
+  "ttftDiffMs": 2238.8,
+  "auc": 0.489
+ },
+ "T2_slots1": {
+  "meanMs": {
+   "short": 610,
+   "medium": 4237,
+   "long": 164
+  },
+  "aucLongVsShort": 0,
+  "aucLongVsMedium": 0,
+  "aucMediumVsShort": 1
+ },
+ "T1_slots4": {
+  "ttftSameMs": 2245.6,
+  "ttftDiffMs": 2245.3,
+  "auc": 0.461
+ },
+ "T2_slots4": {
+  "meanMs": {
+   "short": 503,
+   "medium": 4190,
+   "long": 164
+  },
+  "aucLongVsShort": 0,
+  "aucLongVsMedium": 0,
+  "aucMediumVsShort": 1
+ }
+}

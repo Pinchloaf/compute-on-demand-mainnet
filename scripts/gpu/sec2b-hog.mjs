@@ -1,0 +1,22 @@
+// SEC-2 D5 retest: a co-tenant process takes all free VRAM while llama-server is loaded; then big batches / parallel prefill.
+import { spawn, spawnSync } from "node:child_process";
+import os from "node:os";
+import { startServer, smi, lorem, sleep, KEY } from "./lib.mjs";
+const PROBE = `${os.homedir()}/cod-gpu/probes/remanence`;
+const direct = (body, ms = 120000) => fetch(`http://127.0.0.1:18132/v1/chat/completions`, { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + KEY }, body: JSON.stringify(body), signal: AbortSignal.timeout(ms) }).then(async (r) => ({ status: r.status, j: await r.json().catch(() => null) })).catch((e) => ({ status: 0, err: String(e).slice(0, 100) }));
+const s = await startServer({ model: "4b", ctx: 8192 * 2, parallel: 2, port: 18132 });
+await direct({ messages: [{ role: "user", content: "hi" }], max_tokens: 2 });
+const free = 8107 - smi().usedMiB;
+const hog = spawn(PROBE, ["plant", "HOG", String(free - 40), "60"], { stdio: ["ignore", "pipe", "pipe"] });
+let hogOut = ""; hog.stdout.on("data", (d) => (hogOut += d)); hog.stderr.on("data", (d) => (hogOut += d));
+for (let i = 0; i < 40 && !/planted|error/i.test(hogOut); i++) await sleep(250);
+console.log("hog:", hogOut.trim(), "vram used", smi().usedMiB);
+const t0 = Date.now();
+const rs = await Promise.all([0, 1].map((i) => direct({ messages: [{ role: "user", content: lorem(4000, `big ${i} `) }], max_tokens: 64, temperature: 0.8 })));
+console.log("2 x ~6k-token prompts under VRAM pressure:", rs.map((r) => r.status + (r.err ? " " + r.err : "") + (r.j && r.j.error ? " " + r.j.error.message.slice(0, 80) : "")), Math.round((Date.now() - t0) / 1000) + "s", "server alive:", !s.exited, s.exited || "");
+hog.kill("SIGKILL"); await sleep(2000);
+const after = await direct({ messages: [{ role: "user", content: "say ok" }], max_tokens: 4 });
+console.log("after hog gone:", after.status, "alive", !s.exited, "vram", smi().usedMiB);
+const xid = spawnSync("sudo", ["-n", "dmesg", "--since", "-10min"], { encoding: "utf8" }).stdout.split("\n").filter((l) => /Xid|NVRM/i.test(l));
+console.log("xid lines:", xid.length, xid.slice(0, 3));
+if (!s.exited) await s.stop();

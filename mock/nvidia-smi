@@ -1,0 +1,4 @@
+#!/usr/bin/env node
+// Fake nvidia-smi for demos: Darren's RTX 5070 12GB + RTX 3060 12GB. MOCK_GPU_UTIL sets utilization %.
+const u = Number(process.env.MOCK_GPU_UTIL || 2);
+process.stdout.write(`0, NVIDIA GeForce RTX 5070, 12227, 812, ${u}, 576.80\n1, NVIDIA GeForce RTX 3060, 12288, 410, ${u}, 576.80\n`);

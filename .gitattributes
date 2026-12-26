@@ -1,0 +1,4 @@
+Install-ComputeOnDemand.cmd text eol=crlf
+installer/windows/*.cmd text eol=crlf
+installer/windows/*.vbs text eol=crlf
+installer/README-INSTALL.txt text eol=crlf

@@ -1,0 +1,13 @@
+#cloud-config
+# Public circuit-relay v2 + bootstrap node for compute-on-demand (Base Sepolia testnet or mainnet).
+# Works on any Ubuntu 22.04/24.04 VPS (Hetzner CX22, Oracle Always Free, ...). Paste as "user data" when creating the VM.
+# It only installs prerequisites. Then copy the app over and run deploy/relay/install.sh (see docs/relay-vps.md).
+package_update: true
+packages: [curl, ca-certificates, gnupg, ufw, caddy, tar]
+runcmd:
+  - curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+  - apt-get install -y nodejs
+  - useradd --system --create-home --home-dir /var/lib/cod-relay --shell /usr/sbin/nologin codrelay || true
+  - mkdir -p /opt/cod && chown root:root /opt/cod
+  - ufw allow 22/tcp && ufw allow 80/tcp && ufw allow 443/tcp && ufw allow 4001/tcp && ufw --force enable
+  - touch /var/lib/cod-relay/.cloud-init-done

@@ -1,0 +1,38 @@
+{
+ "abi": [
+  {
+   "type": "function",
+   "name": "verify",
+   "inputs": [
+    {
+     "name": "k",
+     "type": "bytes32",
+     "internalType": "bytes32"
+    },
+    {
+     "name": "r",
+     "type": "bytes32",
+     "internalType": "bytes32"
+    },
+    {
+     "name": "s",
+     "type": "bytes32",
+     "internalType": "bytes32"
+    },
+    {
+     "name": "m",
+     "type": "bytes32",
+     "internalType": "bytes32"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "",
+     "type": "bool",
+     "internalType": "bool"
+    }
+   ],
+   "stateMutability": "pure"
+  }
+ ]
+}

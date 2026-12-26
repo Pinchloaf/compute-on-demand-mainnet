@@ -1,0 +1,89 @@
+# CI (fix-ops-w1, S-01 + C-13 hook). Actions are pinned to commit SHAs (tag in the comment); dependencies install
+# with --ignore-scripts so a hijacked package's install script never runs on the runner. No secrets are used.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1" # weekly: re-scan the lockfiles against new advisories
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  root-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: npm test
+  node-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+      - run: npm ci --ignore-scripts
+        working-directory: node
+      - run: npm test
+        working-directory: node
+  supply-chain:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: lockfile gate (known-compromised versions, 7-day cooldown on new/changed packages)
+        run: |
+          base=/tmp/base-lock.json; : > "$base"
+          if [ "${{ github.event_name }}" = "pull_request" ]; then git show "origin/${{ github.base_ref }}:node/package-lock.json" > "$base" 2>/dev/null || : > "$base"; fi
+          if [ -s "$base" ]; then node scripts/security/lockfile-check.mjs node/package-lock.json --base "$base"; else node scripts/security/lockfile-check.mjs node/package-lock.json --no-age; fi
+      - run: npm ci --ignore-scripts
+        working-directory: node
+      - run: npm audit --omit=dev --audit-level=high
+        working-directory: node
+      - run: npm audit signatures
+        working-directory: node
+      - uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        with:
+          scan-args: |-
+            --lockfile=node/package-lock.json
+  contracts:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+      - run: forge test
+        working-directory: contracts
+      - name: C-13 storage layout (JobEscrow / EscrowDisputes must match EscrowBase)
+        run: |
+          if [ -f contracts/scripts/check-storage-layout.mjs ]; then node contracts/scripts/check-storage-layout.mjs; else echo "::warning::contracts/scripts/check-storage-layout.mjs not on this branch yet (lane C)"; fi
+  images:
+    # D-06: approved session images stay pinned by digest (worker/lib/hosting.cjs); report tag drift and scan the pinned images.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: tag drift (review + bump the pin by hand)
+        run: node scripts/security/image-digests.mjs
+        # upstream rebuilds tags often: drift fails the weekly run only, a push just shows it
+        continue-on-error: ${{ github.event_name != 'schedule' }}
+      # trivy-action tags < 0.35.0 were hijacked on 2026-03-19 (GHSA-69fq-xp46-6x23); this commit is v0.36.0, published after it
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
