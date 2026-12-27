@@ -14,7 +14,7 @@ COD_CHAIN_FILE=/opt/cod/networks/base-sepolia/chain.json
 COD_LISTEN=/ip4/0.0.0.0/tcp/4001,/ip4/127.0.0.1/tcp/4002/ws
 COD_ANNOUNCE=/ip4/${IP}/tcp/4001,/dns4/${HOSTNAME_}/tcp/443/wss
 COD_RELAY_MINUTES=180
-COD_RELAY_DATA_MB=2048
+COD_RELAY_DATA_MB=1024
 ENV
 chmod 640 /etc/cod-relay.env; chgrp codrelay /etc/cod-relay.env
 install -m 644 /opt/cod/deploy/relay/cod-relay.service /etc/systemd/system/cod-relay.service

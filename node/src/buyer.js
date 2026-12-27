@@ -3,7 +3,7 @@
 // Hosting: open a session escrow, pay per minute with signed vouchers, stop -> provider claims.
 import { pullChunks } from "./delivery.js";
 import { ethers } from "ethers";
-import { TOPICS, PROTO } from "./p2p.js";
+import { TOPICS, PROTO, orderBidAddrs } from "./p2p.js";
 import * as SEAL from "./seal.js";
 import { contracts, usd, units, specHash, JOB_STATUS, chainNow, capBitForTool, RESOLUTION, logs } from "./chain.js";
 import { verifyOfferSig, signOffer } from "./sig.js";
@@ -145,6 +145,15 @@ export function cleanLabel(v, max = 64) {
 }
 
 export class Buyer {
+  /**
+   * Addresses to put in a bid: if we depend on a relay and have no /p2p-circuit address yet, wait briefly for the
+   * reservation first; then order relayed and public addresses ahead of private LAN / loopback ones before the
+   * 8-address slice, so providers can always dial us back.
+   */
+  async bidSelfAddrs() {
+    if (typeof this.p2p.waitForRelayAddr === "function") await this.p2p.waitForRelayAddr().catch(() => {});
+    return orderBidAddrs(this.p2p.addrs()).slice(0, 8);
+  }
   constructor({ p2p, wallet, chain, cfg, log = () => {}, pricing, relayer = null, prefsFile = null, maxResultBytes = null, disputableDefault = null, requireEncryption = process.env.COD_REQUIRE_ENCRYPTION !== "0", attestationVerifier = null, stateFile = null }) {
     Object.assign(this, { p2p, wallet, chain, cfg, log, pricing: pricing || loadPricing(), relayerPeer: relayer });
     // Lane N1 (C-05, V-05, C-17, W-03, V-02): disputes this buyer opened are driven to the end by disputeTick() (draws,
@@ -376,7 +385,7 @@ export class Buyer {
     const ref = reference(this.pricing, tool, args);
     const max = maxPriceUsd ?? this.book.quote(tool, args, { trustedOnly }).bidUsd; // L-14: headroom over the cheapest ask
     const bidId = newBidId();
-    const bid = await signOffer(this.signer, { v: 1, kind: "bid", bidId, peerId: this.p2p.peerId, wallet: this.signer.address, chainId: this.cfg.chainId, tool, ...(tool === "host" ? { args: ref.args, specHash: ref.specHash } : { price: publicArgs(tool, ref.args) }), ...(Object.keys(want).length ? { want } : {}), maxPriceUsd: max, trustedOnly, ...(disputable ? { disputable: true } : {}), addrs: this.p2p.addrs().slice(0, 8), hop: sub.hop, root: sub.root, expiresAt: Date.now() + ttlSec * 1000, ts: Date.now() });
+    const bid = await signOffer(this.signer, { v: 1, kind: "bid", bidId, peerId: this.p2p.peerId, wallet: this.signer.address, chainId: this.cfg.chainId, tool, ...(tool === "host" ? { args: ref.args, specHash: ref.specHash } : { price: publicArgs(tool, ref.args) }), ...(Object.keys(want).length ? { want } : {}), maxPriceUsd: max, trustedOnly, ...(disputable ? { disputable: true } : {}), addrs: await this.bidSelfAddrs(), hop: sub.hop, root: sub.root, expiresAt: Date.now() + ttlSec * 1000, ts: Date.now() });
     const pb = { accepts: [], declines: [] };
     this.pendingBids.set(bidId, pb);
     this.book.ingest(bid, this.p2p.peerId);

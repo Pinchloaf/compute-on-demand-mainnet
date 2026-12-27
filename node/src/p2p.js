@@ -181,6 +181,18 @@ function maHost(ma) {
   return m ? { kind: m[1].startsWith("ip") ? "ip" : "dns", host: m[2] } : null;
 }
 /**
+ * Order our own addresses for publishing in a bid: relayed (/p2p-circuit) first, then publicly reachable ones
+ * (public IPs, DNS names), then private LAN / loopback addresses. Stable within each group.
+ */
+export function orderBidAddrs(addrs = []) {
+  const rank = (a) => {
+    const s = String(a);
+    if (s.includes("/p2p-circuit")) return 0;
+    return isPublicAddr(s) ? 1 : 2;
+  };
+  return addrs.map(String).map((a, i) => [rank(a), i, a]).sort((x, y) => x[0] - y[0] || x[1] - y[1]).map((x) => x[2]);
+}
+/**
  * Multiaddrs a remote peer handed us (bid / accept addrs) that we are willing to dial (security hardening R1-3).
  * Only libp2p transports we run; never loopback / link-local / metadata; private LAN ranges and local DNS names only on a
  * LAN network (o.lan). A bid could otherwise make every provider on the network connect to 127.0.0.1:22 or a LAN host.
@@ -344,7 +356,21 @@ async function loadKey(home) {
 
 /** RFC 1918 / loopback / link-local / CGNAT / unspecified IPv4: not reachable from the internet. */
 /** Per relayed connection (both directions); a new relayed connection is opened when one runs out. */
-export const RELAY_DATA_LIMIT = BigInt(Number(process.env.COD_RELAY_DATA_MB || 1024) * 1024 * 1024);
+// @libp2p/circuit-relay-v2 4.2.19 protobuf-encodes the reservation reply's Limit.data (uint64) wrongly once it is
+// >= 2^31 bytes (2048 MiB): the reply gets trailing garbage bytes, the reserving client fails to decode it, and a
+// NAT'd buyer never gets a /p2p-circuit address (its bids then carry only private addresses that providers cannot
+// dial: "NoValidAddressesError"). Keep the per-connection data limit strictly below 2^31 bytes.
+export const RELAY_DATA_LIMIT_MAX_MB = 2047; // 2047 MiB < 2^31 bytes
+export function relayDataLimitMb(v = process.env.COD_RELAY_DATA_MB) {
+  const n = Number(v || 1024);
+  const mb = Number.isFinite(n) && n > 0 ? n : 1024;
+  if (mb > RELAY_DATA_LIMIT_MAX_MB) {
+    console.error(`[p2p] COD_RELAY_DATA_MB=${mb} is too large for circuit-relay-v2 reservation replies; using ${RELAY_DATA_LIMIT_MAX_MB} MiB`);
+    return RELAY_DATA_LIMIT_MAX_MB;
+  }
+  return mb;
+}
+export const RELAY_DATA_LIMIT = BigInt(Math.floor(relayDataLimitMb() * 1024 * 1024));
 export const RELAY_DURATION_LIMIT_MS = Number(process.env.COD_RELAY_MINUTES || 60) * 60e3;
 export function isPrivateIPv4(ip) {
   const p = String(ip).split(".").map(Number);
@@ -692,6 +718,30 @@ export class CodNode {
     clearInterval(r.watch);
     for (const e of r.peers.values()) clearTimeout(e.timer);
   }
+  /**
+   * Our addresses ordered for a bid: /p2p-circuit first, then public addresses, then private / loopback ones, so the
+   * relay address a NAT'd buyer depends on is never pushed out of the bid's 8-address slice by LAN interfaces.
+   */
+  bidAddrs() {
+    return orderBidAddrs(this.addrs());
+  }
+  /**
+   * Before bidding: a buyer that relies on a relay (no public address of its own) but has no /p2p-circuit address yet
+   * waits briefly for the reservation, so the bid carries an address providers can dial back. Resolves true if a
+   * circuit address is present. Gives up after timeoutMs (the bid still goes out, e.g. when the relay is down).
+   */
+  async waitForRelayAddr(timeoutMs = Number(process.env.COD_BID_RELAY_WAIT_MS || 8000)) {
+    if (this.hasRelayAddr()) return true;
+    const addrs = this.addrs();
+    const relays = this.opts.relays || [];
+    const usesRelay = relays.length > 0 || (this.discoveredRelaySlots ?? 0) > 0;
+    if (!usesRelay || addrs.some(isPublicAddr)) return false;
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    if (this.relayReady) await Promise.race([Promise.resolve(this.relayReady).catch(() => {}), new Promise((r) => { setTimeout(r, Math.max(0, deadline - Date.now())).unref?.(); })]);
+    while (!this.hasRelayAddr() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 200));
+    if (!this.hasRelayAddr()) console.error(`[p2p] no /p2p-circuit address after waiting ${timeoutMs} ms for a relay reservation; bidding with ${addrs.length} local address(es) only`);
+    return this.hasRelayAddr();
+  }
   /** True while we hold a circuit-relay v2 reservation (we have a /p2p-circuit address). */
   hasRelayAddr() {
     return this.addrs().some((a) => a.includes("/p2p-circuit"));
@@ -715,7 +765,13 @@ export class CodNode {
             await this.node.dial(multiaddr(r), { signal: AbortSignal.timeout(10000) }); // only ask a relay we can reach
             await tm.listen([multiaddr(`${r}/p2p-circuit`)]);
             if (this.hasRelayAddr()) return;
-          } catch {}
+          } catch (e) {
+            // was swallowed silently: a relay whose reservation reply cannot be decoded looked like "no relay"
+            this.relayReserveFailures = (this.relayReserveFailures || 0) + 1;
+            const msg = String((e && e.message) || e);
+            if (process.env.COD_DEBUG_P2P || this.relayReserveFailures === 1 || this.relayReserveFailures % 20 === 0)
+              console.error(`[p2p] relay reservation on ${r} failed (#${this.relayReserveFailures}): ${msg}`);
+          }
         }
       } finally {
         busy = false;
