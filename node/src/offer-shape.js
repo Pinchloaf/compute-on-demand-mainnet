@@ -14,6 +14,11 @@ function cleanModel(m) {
   for (const k of NUMERIC) if (k in m) out[k] = number(m[k]);
   for (const k of TEXT) if (k in m) out[k] = text(m[k]);
   if ("loras" in m) out.loras = strings(m.loras, 50);
+  // Never allow worker IPs or extra cluster fields through gossip offers
+  if ("cluster" in m) {
+    if (obj(m.cluster)) out.cluster = { nodes: number(m.cluster.nodes), label: text(m.cluster.label, 60) };
+    else delete out.cluster;
+  }
   return out;
 }
 

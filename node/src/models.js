@@ -53,7 +53,11 @@ export function modelCatalog(backends = {}, config = {}, perf = {}) {
   if (lm.ok) {
     for (const id of only("lmstudio", lm.models || [])) {
       const d = (lm.details || {})[id] || {};
-      out.llm.push({ id, family: llmFamily(id, d.arch), paramsB: paramsB(id), quant: d.quant || quantFromId(id), contextLength: d.contextLength || null, tokensPerSec: perf[id] != null ? Math.round(perf[id] * 10) / 10 : null });
+      // a llama-server alias (e.g. a cluster front's "cluster-model") hides the real model: its GGUF file name tells the size / quant
+      const file = d.file || "";
+      const tps = perf[id] != null ? Math.round(perf[id] * 10) / 10 : lm.cluster && lm.cluster.expectedTokensPerSec ? lm.cluster.expectedTokensPerSec : null;
+      // Never include worker IPs in offers: only node count + label
+      out.llm.push({ id, family: llmFamily(id, d.arch) !== "unknown" ? llmFamily(id, d.arch) : llmFamily(file, d.arch), paramsB: paramsB(id) ?? (file ? paramsB(file) : null), quant: d.quant || quantFromId(id) || (file ? quantFromId(file) : null), contextLength: d.contextLength || lm.loadedContext || null, tokensPerSec: tps, ...(lm.cluster ? { cluster: { nodes: lm.cluster.nodes, label: lm.cluster.label } } : {}) });
     }
   }
   const cf = backends.comfyui || {};

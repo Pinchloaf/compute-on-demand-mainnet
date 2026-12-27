@@ -3,6 +3,7 @@
 // owner sets allowRemoteBackends in config.json.
 const fs = require("node:fs");
 const path = require("node:path");
+const CL = require("./cluster.cjs");
 
 const REMBG_CLASSES = ["Image Rembg (Remove Background)", "RMBG", "BRIA_RMBG_Zho", "easy imageRemBg"];
 
@@ -110,14 +111,47 @@ async function probeLmStudio(cfg, config) {
         if (n > 0) { loadedContext = n; server = server || "llama.cpp"; }
         const ts = Number(props && props.total_slots);
         if (ts > 0) slots = ts;
+        // llama-server serves one GGUF under an alias: the basename tells the real size / quantisation (cluster fronts use an alias; never full path)
+        const file = props && typeof props.model_path === "string" ? path.basename(props.model_path.replace(/\\/g, "/")) : "";
+        if (file && models.length === 1) details[models[0]] = { ...(details[models[0]] || {}), file: file.slice(0, 120) };
       } catch {
         // not llama-server
       }
     }
-    return { ok: models.length > 0, models, details, ...(Object.keys(aliases).length ? { aliases } : {}), server: server || "LLM server", loadedContext, slots, reason: models.length ? undefined : notLoaded.size && !allowJit ? `no chat model loaded (${notLoaded.size} downloaded but not loaded; load one in LM Studio, or set backends.lmstudio.allowJitLoad to let buyers load them)` : "no chat model loaded" };
+    const aliasField = Object.keys(aliases).length ? { aliases } : {};
+    // Cluster front (llama-server --rpc ...): the offer is only as good as every shard being alive.
+    const cl = CL.clusterConfig(cfg);
+    if (cl && models.length) {
+      const pubModel = cfg.defaultModel && models.includes(cfg.defaultModel) ? cfg.defaultModel : models[0];
+      const h = await CL.check({ base, headers: hdr, cfg: cl, model: backendModelId(aliasField, pubModel) });
+      const cluster = { label: cl.label, nodes: h.nodes, workers: h.workers, expectedTokensPerSec: cl.expectedTokensPerSec, healthy: h.ok, canaryAgeSec: h.canaryAgeSec };
+      if (!h.ok) return { ok: false, models: [], details, ...aliasField, server: server || "llama.cpp", loadedContext, slots, cluster, reason: "cluster unhealthy: " + h.reason };
+      return { ok: true, models, details, ...aliasField, server: server || "llama.cpp", loadedContext, slots, cluster };
+    }
+    return { ok: models.length > 0, models, details, ...aliasField, server: server || "LLM server", loadedContext, slots, reason: models.length ? undefined : notLoaded.size && !allowJit ? `no chat model loaded (${notLoaded.size} downloaded but not loaded; load one in LM Studio, or set backends.lmstudio.allowJitLoad to let buyers load them)` : "no chat model loaded" };
   } catch (e) {
-    return { ok: false, reason: e.message };
+    // a cluster front that hangs after a lost shard shows up here first (the /v1/models call times out): say so
+    return { ok: false, reason: CL.clusterConfig(cfg) ? "cluster unhealthy: front did not answer (" + e.message + ")" : e.message };
   }
+}
+/** Cached cluster health of this worker's LLM front (null when it is not a cluster front). Cheap enough for every bid. */
+async function clusterHealth(config) {
+  const cfg = config && config.backends && config.backends.lmstudio;
+  const cl = CL.clusterConfig(cfg);
+  if (!cl || !cfg.enabled) return null;
+  try {
+    const base = checkUrl(cfg.url, config);
+    return await CL.check({ base, headers: authHeaders(cfg), cfg: cl, model: cfg.defaultModel || undefined });
+  } catch (e) {
+    return { ok: false, reason: e.message, nodes: cl.workers.length + 1, workers: cl.workers.length };
+  }
+}
+/** Job time limit for a cluster front (undefined = not a cluster: the worker default applies). roomSec = time to the escrow deadline. */
+function clusterJobLimitSec(config, roomSec) {
+  const cl = CL.clusterConfig(config && config.backends && config.backends.lmstudio);
+  if (!cl) return undefined;
+  const room = Number.isFinite(Number(roomSec)) ? Number(roomSec) : Infinity;
+  return Math.max(20, Math.min(cl.jobTimeLimitSec, Math.floor(room)));
 }
 async function probeWhisper(cfg, config) {
   if (!cfg.enabled) return { ok: false, reason: "disabled" };
@@ -258,4 +292,4 @@ function suggestConcurrency(backends, env = process.env) {
   return { value: 1, why: `${l.server || "LLM server"} does not report its parallelism (set COD_LMS_PARALLEL or --max-concurrent N)` };
 }
 
-module.exports = { publicModelId, backendModelId, isPathId, suggestConcurrency, probeAll, probeComfy, probeLmStudio, probeWhisper, runnableTypes, loadWorkflow, workflowHash, fill, Comfy, checkUrl, REMBG_CLASSES };
+module.exports = { clusterHealth, clusterJobLimitSec, publicModelId, backendModelId, isPathId, suggestConcurrency, probeAll, probeComfy, probeLmStudio, probeWhisper, runnableTypes, loadWorkflow, workflowHash, fill, Comfy, checkUrl, REMBG_CLASSES };

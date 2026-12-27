@@ -10,7 +10,9 @@ import crypto from "node:crypto";
 import { ethers } from "ethers";
 import { C, OPS } from "../shared.js";
 import { AgentWallet } from "../wallet.js";
-import { layout, network, settings, saveSettings, ensureSellerPeerKey, SOFT_LAUNCH_CAPS } from "./paths.js";
+import { createRequire } from "node:module";
+import { layout, network, settings, saveSettings, ensureSellerPeerKey, readJson, writeJson, SOFT_LAUNCH_CAPS } from "./paths.js";
+const CL = createRequire(import.meta.url)("../../../worker/lib/cluster.cjs");
 import * as UPD from "./updates.js";
 const { updateStatus } = UPD;
 import * as LMS from "./lmstudio.js";
@@ -547,6 +549,107 @@ export async function agentSetupStatus(L, { probeFn, ports, rpcBalance } = {}) {
     updates: updateStatus(L),
     missing,
     next: configured ? "Setup is complete." : "Call setup_begin: it opens the local setup page in the user's browser, where the user enters their withdraw address and clicks Confirm. Then call setup_wait.",
+  };
+}
+
+// ---- multi-machine model split ("Link another PC")
+export function clusterConfigPath(L) {
+  return path.join(L.seller, "cluster.json");
+}
+
+function workerCmds(workers = []) {
+  const first = workers[0] || "192.168.1.50:50052";
+  const idx = first.lastIndexOf(":");
+  const host = idx > 0 ? first.slice(0, idx) : first;
+  const port = idx > 0 ? first.slice(idx + 1) : "50052";
+  return {
+    windows: `.\\scripts\\cluster\\start-rpc-worker.ps1 -RpcBin "C:\\llama\\ggml-rpc-server.exe" -RpcHost "${host}" -RpcPort ${port} -Supervise`,
+    linux: `RPC_BIN=~/llama/ggml-rpc-server RPC_HOST="${host}" RPC_PORT="${port}" ./scripts/cluster/start-rpc-worker.sh --supervise`,
+  };
+}
+
+/** Read current multi-machine cluster config (cluster.json + seller worker config.json). */
+export function getClusterSetup(L) {
+  const clusterFile = clusterConfigPath(L);
+  const clusterJson = readJson(clusterFile, null);
+  const env = workerEnv(L);
+  const cfg = C.loadConfig(env);
+  const lm = (cfg.backends && cfg.backends.lmstudio) || {};
+  const cl = lm.cluster && typeof lm.cluster === "object" ? lm.cluster : null;
+  const workers = (clusterJson && Array.isArray(clusterJson.rpc) && clusterJson.rpc) || (cl && Array.isArray(cl.workers) && cl.workers) || [];
+  const enabled = !!(cl && cl.enabled !== false && workers.length);
+  const suggested = CL.suggestTensorSplit({ localGpusGb: clusterJson?.tensorSplit?.gpus || [], workerCount: Math.max(1, workers.length) });
+  return {
+    enabled,
+    clusterFile,
+    workers,
+    port: (clusterJson && clusterJson.port) || 8082,
+    model: (clusterJson && clusterJson.model) || "",
+    llamaServer: (clusterJson && clusterJson.llamaServer) || "",
+    alias: (clusterJson && clusterJson.alias) || lm.defaultModel || "cluster-model",
+    label: (cl && cl.label) || "LAN / Tailscale cluster",
+    thinking: (cl && cl.thinking) || "auto",
+    localGpusGb: (clusterJson && clusterJson.tensorSplit && clusterJson.tensorSplit.gpus) || [],
+    tensorSplit: (clusterJson && clusterJson.tensorSplit) || { rpc: suggested.rpc, gpus: suggested.gpus },
+    splitNote: suggested.note,
+    workerCommands: workerCmds(workers),
+  };
+}
+
+/**
+ * Save or disable multi-machine model split ("Link another PC").
+ * Validates every worker IP (private LAN 10/172.16-31/192.168/127 or Tailscale 100.64.0.0/10 only; refuses public IPs and hostnames),
+ * writes seller/cluster.json, and updates seller worker config.json backends.lmstudio.cluster.
+ * Worker IPs are kept in local config only and are never published in network offers.
+ */
+export function saveClusterSetup(L, input = {}) {
+  const env = workerEnv(L);
+  const cfg = C.loadConfig(env);
+  const clusterFile = clusterConfigPath(L);
+  if (input.enabled === false) {
+    const lm = { ...((cfg.backends && cfg.backends.lmstudio) || {}) };
+    if (lm.cluster) lm.cluster = { ...lm.cluster, enabled: false };
+    cfg.backends = { ...(cfg.backends || {}), lmstudio: lm };
+    C.write("config.json", cfg, env, { secret: true });
+    return { ok: true, enabled: false, clusterFile };
+  }
+  const parseNums = (v) => (Array.isArray(v) ? v : String(v || "").split(/[\s,]+/)).map(Number).filter((n) => Number.isFinite(n) && n > 0);
+  const built = CL.buildClusterFiles({
+    workers: input.workers,
+    llamaServer: input.llamaServer || "llama-server",
+    model: input.model || "",
+    alias: input.alias || "cluster-model",
+    port: Number(input.port) || 8082,
+    ctx: Number(input.ctx) || 8192,
+    parallel: Number(input.parallel) || 1,
+    localGpusGb: parseNums(input.localGpusGb),
+    workerGpusGb: parseNums(input.workerGpusGb),
+    label: input.label || "LAN / Tailscale cluster",
+    expectedTokensPerSec: Number(input.expectedTokensPerSec) || 7,
+    expectedPromptTokensPerSec: Number(input.expectedPromptTokensPerSec) || 40,
+    jobTimeLimitSec: Number(input.jobTimeLimitSec) || 120,
+    thinking: input.thinking === "off" ? "off" : "auto",
+    statusFile: path.join(L.seller, "cluster-status.json"),
+  });
+  writeJson(clusterFile, built.clusterJson);
+  const prevLm = (cfg.backends && cfg.backends.lmstudio) || {};
+  const nextLm = {
+    ...prevLm,
+    ...built.lmstudioPatch,
+    ...(input.useClusterFront === false && prevLm.url ? { url: prevLm.url } : {}),
+  };
+  cfg.backends = { ...(cfg.backends || {}), lmstudio: nextLm };
+  C.write("config.json", cfg, env, { secret: true });
+  return {
+    ok: true,
+    enabled: true,
+    clusterFile,
+    workers: built.workers,
+    clusterJson: built.clusterJson,
+    tensorSplit: built.tensorSplit,
+    splitNote: built.splitNote,
+    workerCommands: workerCmds(built.workers),
+    supervisorCommand: `node scripts/cluster/supervisor.mjs "${clusterFile}"`,
   };
 }
 

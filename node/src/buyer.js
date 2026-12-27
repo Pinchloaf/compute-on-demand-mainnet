@@ -69,6 +69,7 @@ export function llmBilling(args = {}, result = {}, priceUsd = null) {
   if (used < priced * 0.25 && priced > 512) out.note = `You pay up front for the max_tokens budget (${priced}); this answer used ${used}. Lower max_tokens to pay less next time (unused budget is not refunded).`;
   return out;
 }
+const TRUNCATED_LLM_NOTE = "The provider's time limit ended the generation before max_tokens: this is the partial answer it had produced (at least 25% of max_tokens; finish_reason time_limit). The job is paid on the max_tokens budget up front and the escrow has no pro-rata refund, so the full price was released unless you set release=false. Use a smaller max_tokens or a faster provider next time.";
 const EMPTY_LLM_NOTE = "Payment was not released; the dispute window is open (status Committed). challenge_job is usually a poor fit: a verifier re-runs the same spec (including max_tokens) and may also get an empty completion, which would count as the provider being correct. If the window ends unchallenged the provider can finalize and be paid. Prefer a new run_job with max_tokens >= 1024 (2048 recommended). New providers refuse to commit empty text, so the escrow stays Funded and you can refund(jobId) after the deadline.";
 
 /** True when an llm_chat result has no usable completion text (truncated / reasoning-only). */
@@ -698,7 +699,7 @@ export class Buyer {
         await this.closeBid(b.bidId, "expired");
         const busy = tried.filter((t) => t.code === "provider_busy").length;
         const out = tried.length
-          ? { status: "unfilled", bidId: b.bidId, maxPriceUsd: b.maxPriceUsd, lockedUsd: 0, reason: `${busy ? "every provider that accepted is busy" : "no provider that accepted could take the job"} (${[...new Set(tried.map((t) => t.reason))].slice(0, 4).join("; ")}); nothing was locked, retry shortly`, busy: busy > 0 || undefined, dropped: tried.map((t) => ({ peerId: t.peerId, wallet: t.wallet, reason: t.reason })), suggestion: this.book.quote(tool, args, { trustedOnly }) }
+          ? { status: "unfilled", bidId: b.bidId, maxPriceUsd: b.maxPriceUsd, lockedUsd: 0, reason: `${busy ? "every provider that accepted is busy" : "no provider that accepted could take the job"} (${[...new Set(tried.map((t) => String(t.reason).replace(/;?\s*nothing was locked\.?/gi, "")))].slice(0, 4).join("; ")}); nothing was locked, retry shortly`, busy: busy > 0 || undefined, dropped: tried.map((t) => ({ peerId: t.peerId, wallet: t.wallet, reason: t.reason })), suggestion: this.book.quote(tool, args, { trustedOnly }) }
           : { ...this.unfilled({ ...b, dropped: [...(b.dropped || []), ...b.accepts.map((x) => ({ peerId: x.peerId, wallet: x.wallet, reason: "not usable for this piece" }))] }, tool, args, trustedOnly) };
         onUpdate?.(out);
         return out;
@@ -973,6 +974,7 @@ export class Buyer {
       ...(finality && !finality.ok ? { code: finality.code, warning: "not_released", reason: finality.detail, note: "The result matches what the provider committed on your RPC, but the commitment is not final or another RPC disagrees, so payment was NOT released. Check job_status later; challenge_job if the second RPC shows a different result." } : {}),
       ...(audit ? { audit: audit.ok ? audit : { ...audit, note: "This job was not disputable. The result failed this buyer's audit; the provider is ranked lower for you from now on. Consider rate_job with a low score." } } : {}),
       ...(emptyLlm ? { warning: "empty_result", reason: "llm_chat returned empty text (often a thinking model spent the token budget on reasoning).", note: EMPTY_LLM_NOTE } : {}),
+      ...(q.tool === "llm_chat" && res.result && res.result.truncated === true ? { warning: "truncated_result", reason: "the provider's time limit cut the answer short (finish_reason time_limit)", note: TRUNCATED_LLM_NOTE } : {}),
       ...(q.tool === "llm_chat" && llmBilling(q.args, res.result, priceUsd) ? { billing: llmBilling(q.args, res.result, priceUsd) } : {}),
       receipt: { priceUsd, model: q.args.model || null, specHash: q.specHash, providerSignature: r ? r.walletSig : null, providerReceipt: r || null, receiptVerified: receiptOk, lines: [{ label: "compute (paid to the provider wallet)", usd: usd(j.amount - units(tip)) }, { label: `tip ${tipBps / 100}% to ${await this.c.escrow.tipRecipient()} (enforced by the escrow contract)`, usd: tip }], txs: { create: createTx || null, commit: res.commitTx, release: releaseTx } },
     });

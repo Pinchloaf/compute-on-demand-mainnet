@@ -89,6 +89,30 @@
       </div>
     </details>
 
+    <details id="clusterSec">
+      <summary>Link another PC (multi-machine model split)</summary>
+      <p class="small">Split a model that is too big for one PC across 2+ machines on your private LAN or Tailscale network (<code>10.x</code>, <code>172.16–31.x</code>, <code>192.168.x</code>, or Tailscale <code>100.64.x–100.127.x</code>). Public IPs and hostnames are refused, and worker IPs are never advertised in network offers.</p>
+      <label>Worker IP(s), comma-separated (LAN or Tailscale <code>100.x</code>, default port 50052)</label>
+      <input type="text" id="clWorkers" placeholder="192.168.1.50:50052 or 100.118.105.53:50052" autocomplete="off" spellcheck="false">
+      <div class="row">
+        <div style="flex:1"><label>Local GPU VRAM (GB, e.g. 12, 12)</label><input type="text" id="clGpus" placeholder="12, 12" autocomplete="off"></div>
+        <div style="flex:1"><label>Front port (loopback)</label><input type="number" id="clPort" value="8082" min="1024" max="65535"></div>
+      </div>
+      <label>Cluster label (shown in offers; never includes IPs)</label>
+      <input type="text" id="clLabel" placeholder="My LAN cluster" autocomplete="off">
+      <label>Model GGUF path (on this front PC)</label>
+      <input type="text" id="clModel" placeholder="G:/models/model.gguf" autocomplete="off">
+      <label>llama-server path (on this front PC)</label>
+      <input type="text" id="clBin" placeholder="llama-server" autocomplete="off">
+      <label><input type="checkbox" id="clNoThink"> Switch thinking off by default (recommended for slow splits)</label>
+      <div class="row" style="margin-top:10px">
+        <button class="sec" type="button" id="clSave">Save cluster config</button>
+        <button class="sec" type="button" id="clOff">Disable cluster</button>
+      </div>
+      <div class="msg" id="clMsg"></div>
+      <div id="clHelp" class="small" style="display:none;margin-top:10px"></div>
+    </details>
+
     <div class="msg" id="msg"></div>
     <div class="nav"><button id="confirm">Confirm</button></div>
   </section>
@@ -236,12 +260,54 @@ function showDone(r) {
 $("npBtn").onclick = async () => { try { await api("POST", "/api/owner/passphrase", { passphrase: $("np1").value, passphrase2: $("np2").value }); $("np1").value = $("np2").value = ""; $("newPassWrap").style.display = "none"; $("ownerWrap").style.display = ""; msg("oMsg", "Owner passphrase created.", "ok"); } catch (e) { msg("oMsg", e.message); } };
 $("oPayBtn").onclick = async () => { try { await api("POST", "/api/owner/payout", { address: $("oPay").value, passphrase: $("oPass").value }); msg("oMsg", "Withdraw address changed.", "ok"); } catch (e) { msg("oMsg", e.message); } };
 $("oCapBtn").onclick = async () => { try { await api("POST", "/api/owner/caps", { passphrase: $("oPass").value, dailySpendCapUsd: $("oDay").value, maxJobUsd: $("oJob").value, allowanceCapUsd: $("oAllow").value }); msg("oMsg", "Spending limits changed.", "ok"); } catch (e) { msg("oMsg", e.message); } };
-$("again").onclick = async () => { $("doneBox").style.display = "none"; $("main").style.display = ""; await load(); };
+async function loadCluster() {
+  try {
+    const c = await api("GET", "/api/cluster");
+    $("clWorkers").value = (c.workers || []).join(", ");
+    $("clGpus").value = (c.localGpusGb || []).join(", ");
+    $("clPort").value = c.port || 8082;
+    $("clLabel").value = c.label || "LAN / Tailscale cluster";
+    $("clModel").value = c.model || "";
+    $("clBin").value = c.llamaServer || "";
+    $("clNoThink").checked = c.thinking === "off";
+    if (c.enabled) {
+      $("clHelp").style.display = "";
+      $("clHelp").innerHTML = "<b>Tensor split:</b> <code>" + esc(c.splitNote || "") + "</code><br><b>On your worker PC (Windows):</b> <code>" + esc(c.workerCommands?.windows || "") + "</code><br><b>On your worker PC (Linux/macOS):</b> <code>" + esc(c.workerCommands?.linux || "") + "</code>";
+    }
+  } catch {}
+}
+$("clSave").onclick = async () => {
+  try {
+    const r = await api("POST", "/api/cluster", {
+      enabled: true,
+      workers: $("clWorkers").value,
+      localGpusGb: $("clGpus").value,
+      port: Number($("clPort").value) || 8082,
+      label: $("clLabel").value,
+      model: $("clModel").value,
+      llamaServer: $("clBin").value,
+      thinking: $("clNoThink").checked ? "off" : "auto",
+    });
+    $("lmsUrl").value = "http://127.0.0.1:" + (r.clusterJson?.port || 8082);
+    msg("clMsg", "Cluster config saved to " + r.clusterFile, "ok");
+    $("clHelp").style.display = "";
+    $("clHelp").innerHTML = "<b>Tensor split:</b> <code>" + esc(r.splitNote || "") + "</code><br><b>1. On your worker PC (Windows):</b> <code>" + esc(r.workerCommands?.windows || "") + "</code><br><b>1. On your worker PC (Linux/macOS):</b> <code>" + esc(r.workerCommands?.linux || "") + "</code><br><b>2. On this front PC:</b> <code>" + esc(r.supervisorCommand || "") + "</code>";
+  } catch (e) { msg("clMsg", e.message); }
+};
+$("clOff").onclick = async () => {
+  try {
+    await api("POST", "/api/cluster", { enabled: false });
+    $("clHelp").style.display = "none";
+    msg("clMsg", "Multi-machine cluster disabled.", "info");
+  } catch (e) { msg("clMsg", e.message); }
+};
+$("again").onclick = async () => { $("doneBox").style.display = "none"; $("main").style.display = ""; await load(); await loadCluster(); };
 $("finish").onclick = async () => { await api("POST", "/api/finish", {}).catch(() => {}); document.querySelector("main").innerHTML = "<h1>Done</h1><p>You can close this tab. Restart LM Studio and start chatting.</p>"; };
 (async () => {
   if (!TOKEN) { document.querySelector("main").innerHTML = "<p>Open the setup from the Start menu (Compute on Demand Setup).</p>"; return; }
   try {
     await load();
+    await loadCluster();
     if (D.configured && S.done) { /* stay on the one screen so the owner can change mode / LM Studio */ }
   } catch (e) { msg("msg", e.message); }
 })();

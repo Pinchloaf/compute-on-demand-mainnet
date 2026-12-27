@@ -53,6 +53,8 @@ export function createWizard({ env = process.env, deps = {} } = {}) {
     "GET /api/defaults": () => SU.setupDefaults(L, { probeFn: deps.probeFn, ports: deps.ports }),
     "POST /api/confirm": (b) => SU.confirmSetup(L, b, { probeFn: deps.probeFn, ports: deps.ports, mcpFile: deps.mcpFile, nodePath: deps.nodePath, spawnFn: deps.spawnFn, faucetFn: deps.faucetFn, fund: deps.fund, autostart: (l, on) => autostart(l, on) }),
     "POST /api/owner/passphrase": (b) => SU.installOwnerPassphrase(L, b.passphrase, b.passphrase2),
+    "GET /api/cluster": () => SU.getClusterSetup(L),
+    "POST /api/cluster": (b) => SU.saveClusterSetup(L, b),
     "GET /api/updates": () => UPD.updateStatus(L),
     "POST /api/updates/decide": (b) => SU.decideUpdate(L, { version: b.version, decision: b.decision, passphrase: b.passphrase }),
     "POST /api/finish": () => {

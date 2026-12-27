@@ -3,7 +3,8 @@
 // arguments; each handler below validates them again and talks to a local backend.
 // There is no path for the hub to send code, shell commands, workflow JSON or URLs.
 const crypto = require("node:crypto");
-const { loadWorkflow, workflowHash, fill, Comfy, checkUrl, publicModelId, backendModelId } = require("./backends.cjs");
+const { loadWorkflow, workflowHash, fill, Comfy, checkUrl, publicModelId, backendModelId, clusterHealth } = require("./backends.cjs");
+const CL = require("./cluster.cjs");
 const { estimateMessagesTokens, utf8Split } = require("./tokens.cjs");
 
 const LIMITS = { maxPrompt: 2000, maxSide: 1536, maxSteps: 50, maxInputBytes: 8_000_000, maxTokens: 4096, maxText: 1_000_000 };
@@ -79,7 +80,7 @@ const handlers = {
     const wf = fill(loadWorkflow("remove_background", config), { input_image: name, rembg_node: node });
     return image(await comfy.run(wf, signal));
   },
-  async llm_chat(a, { config, caps, signal, perf, timeLimitSec }) {
+  async llm_chat(a, { config, caps, signal, perf, timeLimitSec, deadlineAt, progress }) {
     const emptyMsg = "llm_chat requires a non-empty messages array of {role, content}; refusing to call the LLM backend with empty messages";
     need(Array.isArray(a.messages) && a.messages.length > 0 && a.messages.length <= 100, emptyMsg);
     const messages = [];
@@ -111,31 +112,86 @@ const handlers = {
     const floor = promptTokensFloor(messages.map((m) => m.content).join(""));
     const fit = await promptFit({ base, config, model, messages, ctx, label, signal });
     need(fit.ok, `prompt too long for ${model} on ${label}: ${fit.exact ? "" : "about "}${fit.tokens} tokens do not fit its ${ctx}-token context window; refusing instead of silently truncating it (escrow stays Funded: refund after the deadline)`);
-    let got = await lmChat(base, config, { model: backendModel, messages, maxTokens, temperature, signal, label });
+    const tChat = Date.now();
+    // Cluster front: stream, so a job that runs into the time limit keeps what it generated instead of losing it all.
+    const cl = CL.clusterConfig(config.backends.lmstudio);
+    const streaming = !!(cl && cl.stream);
+    const softMs = deadlineAt ? Math.max(3000, Math.round((deadlineAt - tChat) * 0.04)) : 0; // time left to commit after the soft stop
+    // Reasoning control. thinking "off" (buyer args.thinking:false or the provider's setting) sends chat_template_kwargs
+    // enable_thinking:false; a template that ignores it (reasoning arrives anyway) is caught and the job is re-run with an
+    // empty <think></think> assistant prefill, which every Qwen3-style template honours.
+    const thinking = CL.thinkingMode(a, config.backends.lmstudio);
+    let noThinkMode = thinking === "off";
+    let prefill = false;
+    const chat = (extra = {}) => streaming
+      ? lmChatStream(base, config, { model: backendModel, messages, maxTokens, temperature, signal, label, softDeadlineAt: deadlineAt ? deadlineAt - softMs : 0, promptTokensHint: fit.tokens, progress, noThink: noThinkMode && !prefill, prefill, abortOnReasoning: noThinkMode && !prefill, ...extra })
+      : lmChat(base, config, { model: backendModel, messages, maxTokens, temperature, signal, label, noThink: noThinkMode && !prefill, prefill, ...extra });
+    let got;
+    try { got = await chat(); } catch (e) {
+      if (!(e && e.code === "think_ignored")) throw e;
+      prefill = true; // this model's template ignores enable_thinking: force an empty think block instead
+      got = await chat();
+    }
+    if (streaming && thinking !== "off" && got.reasoningTokens != null) CL.recordSpeed(base, { think: got.reasoningTokens });
     // Backends with the default "truncate middle" overflow policy accept an over-long prompt and cut it: the
     // reported prompt_tokens is then far below what the text needs. Refuse to commit that as a finished job.
-    const pt = got.usage && Number(got.usage.prompt_tokens);
+    const pt = got.usage && !got.usage.estimated && Number(got.usage.prompt_tokens);
     need(!(pt > 0 && pt < floor * 0.75), `prompt was truncated by ${label} (${pt} prompt tokens reported, the text needs at least ${floor}); refusing to commit a partial answer (escrow stays Funded: refund after the deadline)`);
     let reasoning = got.reasoning;
     // Thinking models often spend a small budget on reasoning and return content="". Retry once
     // with a larger cap (provider absorbs the extra tokens). If still empty, throw BEFORE the
     // provider commits: escrow stays Funded and the buyer can refund after the deadline.
-    if (!got.text.trim() && got.finish === "length") {
-      const bigger = llmRetryBudget(maxTokens);
-      if (bigger > maxTokens) {
-        got = await lmChat(base, config, { model: backendModel, messages, maxTokens: budget ? Math.min(bigger, Math.max(maxTokens, budget)) : bigger, temperature, signal, label });
-        if (!reasoning && got.reasoning) reasoning = got.reasoning;
+    let retryNote = "";
+    if (!got.partial && !got.text.trim() && got.finish === "length" && noThinkMode && !prefill) {
+      prefill = true; // switch ignored by the template (non-stream path): same fallback, same budget
+      got = await chat();
+    }
+    if (!got.partial && !got.text.trim() && got.finish === "length" && !noThinkMode) {
+      let bigger = llmRetryBudget(maxTokens);
+      if (budget) bigger = Math.min(bigger, Math.max(maxTokens, budget));
+      let noThink = false;
+      // Slow backends (a split model decodes at a few tok/s): never start a retry that cannot finish before the job's
+      // time limit, it would only run into the abort and waste the whole window.
+      const usedTok = got.usage && Number(got.usage.completion_tokens);
+      const secs = (Date.now() - tChat) / 1000;
+      if (deadlineAt && usedTok > 0 && secs > 0.5) {
+        const tps = usedTok / secs;
+        const left = (deadlineAt - Date.now()) / 1000;
+        const afford = Math.floor(tps * left * 0.85);
+        if (afford < bigger) {
+          // thinking cannot finish in the time left: retry once with thinking switched off (templates that do not know the
+          // switch ignore it) so the buyer still gets an answer instead of an expired job
+          noThink = afford >= 32;
+          bigger = Math.max(maxTokens, afford);
+          retryNote = ` (a bigger thinking budget would not finish in the ${Math.max(0, Math.round(left))} s left at ${tps.toFixed(1)} tok/s, so it was not attempted)`;
+        }
       }
+      if (bigger > maxTokens || noThink) {
+        got = await chat({ maxTokens: bigger, noThink: noThink || noThinkMode });
+        if (!reasoning && got.reasoning) reasoning = got.reasoning;
+        retryNote = "";
+      }
+    }
+    let truncated = false;
+    if (got.partial) {
+      // Time limit reached mid-answer. The job is paid on max_tokens up front and the escrow has no pro-rata path
+      // (that would need a contract change), so a partial answer is committed only when it is a substantial one:
+      // >= minPartialFraction of max_tokens (dispute verifiers need length ratio >= 0.25 against any full re-run).
+      const n = Number(got.usage && got.usage.completion_tokens) || 0;
+      const min = Math.ceil(maxTokens * cl.minPartialFraction);
+      need(got.text.trim() && n >= min, `time limit reached after ${n} of the ${maxTokens} requested tokens${got.text.trim() ? "" : " (no answer text yet, only reasoning; resend with thinking:false)"}; refusing to commit less than ${min} tokens (${Math.round(cl.minPartialFraction * 100)}% of max_tokens), so the escrow stays Funded and the buyer can refund after the deadline`);
+      truncated = true;
     }
     if (!got.text.trim()) {
       const why = got.finish === "length" || reasoning ? ` (finish_reason=${got.finish || "unknown"}; token budget spent on reasoning)` : "";
-      need(false, `llm_chat produced empty text${why}; refusing to commit an empty result so the escrow stays Funded and the buyer can refund after the deadline`);
+      need(false, `llm_chat produced empty text${why}${retryNote}; refusing to commit an empty result so the escrow stays Funded and the buyer can refund after the deadline`);
     }
-    const out = { type: "text", text: got.text, model, usage: got.usage };
+    const out = { type: "text", text: got.text, model, usage: got.usage ? publicUsage(got.usage) : null };
     if (got.decodeTps) Object.defineProperty(out, "decodeTps", { value: got.decodeTps, enumerable: false }); // provider-side only, never serialized into the result
     if (maxTokens < asked) out.max_tokens_capped = maxTokens; // GPU-3: tell the buyer why the answer may stop early
     if (reasoning) out.reasoning = reasoning;
     if (got.finish) out.finish_reason = got.finish;
+    if (truncated) out.truncated = true; // finish_reason is "time_limit": cut by the provider's job time limit, not by max_tokens
     return out;
   },
   async transcribe_audio(a, { config, caps, signal }) {
@@ -243,6 +299,9 @@ async function promptFit({ base, config, model, messages, ctx, label, signal }) 
  */
 async function preflightLlm(a, { config, caps, signal } = {}) {
   try {
+    // Cluster front: refuse BEFORE the buyer locks anything when a shard is down (the buyer then tries another provider).
+    const ch = await clusterHealth(config);
+    if (ch && !ch.ok) return { ok: false, message: `this provider's model cluster is unhealthy right now (${ch.reason}); nothing was locked` };
     const messages = [];
     for (const m of (a && a.messages) || []) if (m && typeof m.content === "string" && m.content.length && ["system", "user", "assistant"].includes(m.role)) messages.push({ role: m.role, content: m.content });
     if (!messages.length) return { ok: true };
@@ -251,6 +310,16 @@ async function preflightLlm(a, { config, caps, signal } = {}) {
     const ctx = contextWindow(lms, model);
     const label = lms.server || "LLM server";
     const fit = await promptFit({ base: checkUrl(config.backends.lmstudio.url, config), config, model, messages, ctx, label, signal });
+    if (fit.ok) {
+      // Cluster front: refuse BEFORE the lock when the measured speed says the job cannot finish inside the time limit
+      const cl = CL.clusterConfig(config.backends.lmstudio);
+      if (cl) {
+        const buyerSet = a.max_tokens != null && a.max_tokens !== "" && Number.isFinite(Number(a.max_tokens));
+        const maxTokens = Math.min(LIMITS.maxTokens, Math.max(1, buyerSet ? Number(a.max_tokens) : defaultLlmMaxTokens(config)));
+        const est = CL.estimate({ base: checkUrl(config.backends.lmstudio.url, config), cfg: cl, promptTokens: fit.tokens, maxTokens, limitSec: cl.jobTimeLimitSec, thinking: CL.thinkingMode(a, config.backends.lmstudio) });
+        if (est && !est.ok) return { ok: false, tokens: fit.tokens, message: est.message };
+      }
+    }
     return fit.ok ? { ok: true, tokens: fit.tokens } : { ok: false, tokens: fit.tokens, message: `prompt too long for ${model} on ${label}: ${fit.exact ? "" : "about "}${fit.tokens} tokens do not fit its ${ctx}-token context window; nothing was locked` };
   } catch {
     return { ok: true }; // never block a job on a failed pre-check; the run-time check still applies
@@ -288,27 +357,125 @@ function redactBackendDetail(text, cfg, env = process.env) {
     .replace(/(["']?[A-Za-z0-9_.-]{0,48}(?:api[_-]?key|token|secret|passw(?:or)?d|private[_-]?key|mnemonic|seed|authorization|credential)[A-Za-z0-9_.-]{0,48}["']?\s{0,8}[:=]\s{0,8})(?:"[^"]*"|'[^']*'|[^\s,;&}]+)/gi, "$1<redacted>")
     .replace(/\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}|\bAKIA[0-9A-Z]{12,}|\bgh[pousr]_[A-Za-z0-9]{16,}|\bxox[abp]-[A-Za-z0-9-]{10,}|\b0x[0-9a-fA-F]{64}\b/g, "<redacted>");
 }
-async function lmChat(base, config, { model, messages, maxTokens, temperature, signal, label = "LLM server" }) {
-  const r = await fetch(base + "/v1/chat/completions", {
-    method: "POST", headers: { "content-type": "application/json", ...lmAuth(config.backends.lmstudio) }, signal,
-    // GPU-4: a llama.cpp server started WITHOUT --no-cache-prompt (any operator-run llama-server; the hardened launcher sets it)
-    // reuses the previous request's KV for a shared prefix: the next buyer's latency and cached_tokens then reveal how much of
-    // their prompt matches another buyer's. Ask for no reuse per request (llama.cpp honours it; other servers do not get the field).
-    body: JSON.stringify({ model, messages, max_tokens: maxTokens, temperature, stream: false, ...(/llama/i.test(label) ? { cache_prompt: false } : {}) }),
-  });
-  if (!r.ok) {
-    let detail = "";
-    try {
-      const j = await r.json();
-      const e = (j && j.error) || {};
-      detail = typeof e === "string" ? e : e.message || "";
-      if (e.type === "exceed_context_size_error" || /exceeds? the (available )?context/i.test(detail)) detail = `prompt too long for the context window (${e.n_prompt_tokens || "?"} prompt tokens > ${e.n_ctx || "?"} ctx); ${detail}`;
-    } catch {
-      /* no JSON body */
-    }
-    detail = redactBackendDetail(String(detail).replace(/\s+/g, " "), config.backends.lmstudio).slice(0, 200);
-    throw Error(`${label} HTTP ${r.status}${detail ? ": " + detail : ""}`);
+/** Throw the buyer-readable (and secret-redacted) error for a non-2xx chat response. */
+async function chatHttpError(r, label, cfg) {
+  let detail = "";
+  try {
+    const j = await r.json();
+    const e = (j && j.error) || {};
+    detail = typeof e === "string" ? e : e.message || "";
+    if (e.type === "exceed_context_size_error" || /exceeds? the (available )?context/i.test(detail)) detail = `prompt too long for the context window (${e.n_prompt_tokens || "?"} prompt tokens > ${e.n_ctx || "?"} ctx); ${detail}`;
+  } catch {
+    /* no JSON body */
   }
+  detail = redactBackendDetail(String(detail).replace(/\s+/g, " "), cfg).slice(0, 200);
+  throw Error(`${label} HTTP ${r.status}${detail ? ": " + detail : ""}`);
+}
+/** Empty assistant think-block prefill: forces Qwen3-style reasoning templates to skip thinking when enable_thinking is ignored. */
+const withThinkPrefill = (messages) => [...messages, { role: "assistant", content: "<think>\n\n</think>\n" }];
+/**
+ * Streaming chat (SSE). Same result shape as lmChat plus { partial, timings }. When `softDeadlineAt` passes, the stream is
+ * cut and what was generated so far is returned with partial=true / finish "time_limit"; a hard abort (job limit, cluster
+ * lost) or a dropped connection still throws, nothing is committed for those.
+ */
+async function lmChatStream(base, config, { model, messages, maxTokens, temperature, signal, label = "LLM server", noThink = false, prefill = false, abortOnReasoning = false, softDeadlineAt = 0, promptTokensHint = 0, progress = null }) {
+  const ac = new AbortController();
+  const relay = () => ac.abort(signal.reason);
+  if (signal) signal.aborted ? ac.abort(signal.reason) : signal.addEventListener("abort", relay, { once: true });
+  let soft = false;
+  const timer = softDeadlineAt ? setTimeout(() => { soft = true; ac.abort(); }, Math.max(0, softDeadlineAt - Date.now())) : null;
+  const t0 = Date.now();
+  if (progress) progress.at = 0; // a retry re-reads the prompt: no token yet
+  let text = "", reasoning = "", finish = "", usage = null, timings = null, chunks = 0, rChunks = 0, tFirst = 0, tLast = 0, thinkIgnored = false;
+  const lost = (e) => {
+    if (signal && signal.aborted) return e; // hard abort: keep its reason (time limit, cluster lost)
+    const code = (e && e.cause && (e.cause.code || e.cause.message)) || (e && e.message) || "connection error";
+    return Error(`${label} became unavailable mid-job (${String(code).slice(0, 80)}); the model server or one of its machines probably went away`);
+  };
+  try {
+    let r;
+    try {
+      r = await fetch(base + "/v1/chat/completions", {
+        method: "POST", headers: { "content-type": "application/json", ...lmAuth(config.backends.lmstudio) }, signal: ac.signal,
+        body: JSON.stringify({ model, messages: prefill ? withThinkPrefill(messages) : messages, max_tokens: maxTokens, temperature, stream: true, stream_options: { include_usage: true }, ...(/llama/i.test(label) ? { cache_prompt: false } : {}), ...(noThink ? { chat_template_kwargs: { enable_thinking: false } } : {}) }),
+      });
+    } catch (e) {
+      if (soft && !(signal && signal.aborted)) throw Error(`${label}: no response before the time limit (the prompt was still being read)`);
+      throw lost(e);
+    }
+    if (!r.ok) await chatHttpError(r, label, config.backends.lmstudio);
+    const dec = new TextDecoder();
+    let pending = "";
+    const eat = (line) => {
+      if (!line.startsWith("data:")) return;
+      const d = line.slice(5).trim();
+      if (!d || d === "[DONE]") return;
+      let j;
+      try { j = JSON.parse(d); } catch { return; }
+      const ch = j.choices && j.choices[0];
+      const delta = (ch && ch.delta) || {};
+      const c = typeof delta.content === "string" ? delta.content : "";
+      const rs = typeof delta.reasoning_content === "string" ? delta.reasoning_content : typeof delta.reasoning === "string" ? delta.reasoning : "";
+      if (rs && abortOnReasoning && !text) { thinkIgnored = true; ac.abort(); return; } // thinking was switched off but the template reasons anyway
+      if (c || rs) {
+        chunks++;
+        if (rs) rChunks++;
+        tLast = Date.now();
+        if (progress) progress.at = tLast; // streamed-token clock: catches a frozen shard even with --no-slots
+        if (!tFirst) tFirst = tLast;
+        text += c;
+        reasoning += rs;
+      }
+      if (ch && ch.finish_reason) finish = ch.finish_reason;
+      if (j.usage) usage = j.usage;
+      if (j.timings) timings = j.timings;
+    };
+    try {
+      for await (const part of r.body) {
+        pending += dec.decode(part, { stream: true });
+        let i;
+        while ((i = pending.indexOf("\n")) >= 0) {
+          eat(pending.slice(0, i).replace(/\r$/, ""));
+          pending = pending.slice(i + 1);
+        }
+      }
+      if (pending) eat(pending);
+    } catch (e) {
+      if (thinkIgnored) throw Object.assign(Error("thinking switch ignored by the model's template"), { code: "think_ignored" });
+      if (!(soft && !(signal && signal.aborted))) throw lost(e);
+    }
+    if (thinkIgnored) throw Object.assign(Error("thinking switch ignored by the model's template"), { code: "think_ignored" });
+    const partial = soft && !finish;
+    const rawUsage = (partial || !usage) ? { prompt_tokens: Number(promptTokensHint) || 0, completion_tokens: chunks, total_tokens: (Number(promptTokensHint) || 0) + chunks, estimated: true } : usage;
+    // what this run showed, for the admission estimate of the next job
+    const tg = timings && timings.predicted_per_second ? timings.predicted_per_second : chunks > 3 && tLast > tFirst ? (chunks - 1) / ((tLast - tFirst) / 1000) : 0;
+    const pp = timings && timings.prompt_per_second && timings.prompt_n > 64 ? timings.prompt_per_second : !timings && tFirst && promptTokensHint > 512 ? promptTokensHint / ((tFirst - t0) / 1000) : 0;
+    CL.recordSpeed(base, { tg, pp });
+    const dps = Number(timings && timings.predicted_per_second);
+    return { text, reasoning, finish: partial ? "time_limit" : finish, usage: rawUsage, timings, partial, reasoningTokens: rChunks, decodeTps: dps > 0 && Number.isFinite(dps) ? dps : null };
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (signal) signal.removeEventListener("abort", relay);
+    ac.abort(); // releases the socket (llama-server cancels the task)
+  }
+}
+async function lmChat(base, config, { model, messages, maxTokens, temperature, signal, label = "LLM server", noThink = false, prefill = false }) {
+  let r;
+  try {
+    r = await fetch(base + "/v1/chat/completions", {
+      method: "POST", headers: { "content-type": "application/json", ...lmAuth(config.backends.lmstudio) }, signal,
+      // GPU-4: a llama.cpp server started WITHOUT --no-cache-prompt (any operator-run llama-server; the hardened launcher sets it)
+      // reuses the previous request's KV for a shared prefix: the next buyer's latency and cached_tokens then reveal how much of
+      // their prompt matches another buyer's. Ask for no reuse per request (llama.cpp honours it; other servers do not get the field).
+      body: JSON.stringify({ model, messages: prefill ? withThinkPrefill(messages) : messages, max_tokens: maxTokens, temperature, stream: false, ...(/llama/i.test(label) ? { cache_prompt: false } : {}), ...(noThink ? { chat_template_kwargs: { enable_thinking: false } } : {}) }),
+    });
+  } catch (e) {
+    // a bare "fetch failed" tells the buyer nothing; name the cause (a cluster front that lost a shard resets the connection)
+    if (signal && signal.aborted) throw e;
+    const code = (e && e.cause && (e.cause.code || e.cause.message)) || (e && e.message) || "connection error";
+    throw Error(`${label} became unavailable mid-job (${String(code).slice(0, 80)}); the model server or one of its machines probably went away`);
+  }
+  if (!r.ok) await chatHttpError(r, label, config.backends.lmstudio);
   return readChatChoice(await r.json());
 }
 
@@ -317,12 +484,19 @@ async function runJob(job, ctx) {
   need(h, "job type not supported by this worker");
   need(ctx.policy.allowedJobTypes.includes(job.tool), "job type not allowed by the PC owner");
   const ac = new AbortController();
+  const progress = { at: 0 }; // time of the last streamed token (0 = none yet)
   const limit = Math.min(600, Number(job.timeLimitSec) || 120) * 1000;
   const t = setTimeout(() => ac.abort(), limit);
+  // A cluster front that loses a shard mid-job hangs instead of failing: watch it and abort fast (nothing is committed).
+  let stopWatch = null;
+  const lm = ctx.config && ctx.config.backends && ctx.config.backends.lmstudio;
+  const cl = job.tool === "llm_chat" ? CL.clusterConfig(lm) : null;
+  if (cl && lm.enabled) stopWatch = CL.watch({ base: checkUrl(lm.url, ctx.config), headers: lmAuth(lm), cfg: cl, progress, onLost: (why) => ac.abort(Error(why)) });
   try {
-    return await h(job.args || {}, { ...ctx, signal: ac.signal, timeLimitSec: limit / 1000 });
+    return await h(job.args || {}, { ...ctx, signal: ac.signal, timeLimitSec: limit / 1000, deadlineAt: Date.now() + limit, progress });
   } finally {
     clearTimeout(t);
+    if (stopWatch) stopWatch();
   }
 }
 

@@ -504,6 +504,18 @@ export class ProviderNode {
       } else {
         const pol = this.policy();
         if (!pol.allowedJobTypes.includes(msg.tool) || !this.capsNow.runnable.includes(msg.tool)) return dbg(`${msg.tool} not allowed / not runnable here`);
+        // cluster front: a lost shard must stop us taking bids at once, not at the next announce (cached check, cheap)
+        if (msg.tool === "llm_chat") {
+          const ch = await BK.clusterHealth(this.capsNow.config);
+          if (ch && !ch.ok) {
+            this.stats.declinedCluster = (this.stats.declinedCluster || 0) + 1;
+            if (!this._warnedCluster || Date.now() - this._warnedCluster > 60e3) {
+              this._warnedCluster = Date.now();
+              this.log(`[${this.name}] not taking llm_chat bids: model cluster unhealthy (${ch.reason})`);
+            }
+            return dbg(`cluster unhealthy: ${ch.reason}`);
+          }
+        }
         // paused / outside hours / daily limit: don't promise work, and say nothing (owner policy is not advertised).
         // busy (running + held slots): keep going, so a bid we WOULD take gets an explicit busy decline below (issue #22)
         // instead of silence that the buyer can't tell from "nobody is here".
@@ -901,7 +913,7 @@ export class ProviderNode {
     { this.serving ||= new Map(); const bc = (this.bidCtx && this.bidCtx.get(String(req.bidId || ""))) || { hop: 1, root: null }; this.serving.set(id, { jobId: id, hop: bc.hop, root: bc.root || jobRoot(id), priceUsd: Number(usd(j.amount)), deadline: Number(j.deadline) }); }
     if (ctx.kid) this.jobKeys.consume(ctx.kid); // single use: the private half is gone before the job runs
     try {
-      return await this.execJob(id, req, q, ctx);
+      return await this.execJob(id, req, q, { ...ctx, deadline: Number(j.deadline) });
     } catch (e) {
       if (!this.results.has(id) && !this.jobs.has(id) && !/^content policy/.test(String(e.message))) this.refundUnrun(id, e);
       throw e;
@@ -976,7 +988,10 @@ export class ProviderNode {
       if (other) runArgs = { ...q.args, model: other.id };
     }
     try {
-      result = await JOBS.runJob({ id: String(req.jobId), tool: q.tool, args: runArgs }, { config: this.capsNow.config, caps: { backends }, policy: this.policy(), perf: { ...this.perf, ...this.decodePerf } });
+      // a cluster front gets its own (longer) time budget, always leaving time to commit before the escrow deadline
+      const deadlineChain = Number(ctx.deadline || (this.serving && this.serving.get(id)?.deadline) || 0);
+      const timeLimitSec = q.tool === "llm_chat" && deadlineChain ? BK.clusterJobLimitSec(this.capsNow.config, deadlineChain - (await chainNow(this.chain)) - 45) : undefined;
+      result = await JOBS.runJob({ id: String(req.jobId), tool: q.tool, args: runArgs, ...(timeLimitSec ? { timeLimitSec } : {}) }, { config: this.capsNow.config, caps: { backends }, policy: this.policy(), perf: { ...this.perf, ...this.decodePerf } });
     } finally {
       this.running -= 1;
     }

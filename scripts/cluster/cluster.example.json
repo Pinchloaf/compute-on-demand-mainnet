@@ -1,0 +1,27 @@
+{
+  "llamaServer": "G:/cod-cluster/llama-b13004/llama-server.exe",
+  "model": "G:/models/lmstudio-community/Qwen3.8-27B-GGUF/Qwen3.8-27B-Q4_K_M.gguf",
+  "alias": "cluster-model",
+  "host": "127.0.0.1",
+  "port": 8082,
+  "ctx": 8192,
+  "parallel": 1,
+  "rpc": [
+    "192.168.137.248:50052"
+  ],
+  "tensorSplit": {
+    "rpc": [
+      1
+    ],
+    "gpus": [
+      16,
+      16
+    ]
+  },
+  "statusFile": "G:/cod-cluster/logs/cluster-status.json",
+  "logFile": "G:/cod-cluster/logs/front.log",
+  "quiet": true,
+  "helloTimeoutMs": 2500,
+  "loadStallSec": 120,
+  "startTimeoutSec": 900
+}
