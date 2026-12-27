@@ -84,8 +84,9 @@ class AdmissionGate {
     if (!policy) return "no owner consent on this PC";
     const control = C.read("control.json", {}, this.env) || {};
     if (control.paused) return "paused by the owner";
-    const gs = GM.readGamingState(this.env);
-    if (gs && gs.enabled && gs.paused) return "paused (gaming mode" + (gs.reason ? `: ${gs.reason}` : "") + ")";
+    // Only a live pause counts: a gaming-state.json left behind by a crashed provider is ignored (see gamingPauseActive).
+    // The detection reason names local processes, so buyers only ever see a generic "paused (gaming mode)".
+    if (GM.gamingPauseActive(this.env)) return "paused (gaming mode)";
     if (tool && !policy.allowedJobTypes.includes(tool)) return `${tool} is not allowed by the owner`;
     if (!inHours(policy.activeHours, this.now())) return `outside active hours ${policy.activeHours}`;
     const used = this.usedToday();

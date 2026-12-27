@@ -8,28 +8,108 @@ const VU = require("./vram-unload.cjs");
 
 const STATE_FILE = "gaming-state.json";
 
+const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
+
+// gaming-state.json is rewritten every poll. It is owner-only (0600), written atomically through a fresh random temp file
+// opened with O_EXCL|O_NOFOLLOW (a planted symlink or leftover temp file is never followed or overwritten), and a symlinked
+// state file is never read or replaced.
+const STALE_MIN_MS = 60000;
+
+function statePath(env) {
+  return C.file(STATE_FILE, env);
+}
+
 function readGamingState(env = process.env) {
-  const s = C.read(STATE_FILE, null, env);
-  if (!s || typeof s !== "object") return null;
+  const f = statePath(env);
+  let st;
+  try {
+    st = fs.lstatSync(f);
+  } catch {
+    return null;
+  }
+  if (!st.isFile()) return null; // symlink, directory, fifo: ignore (fail safe: not paused)
+  let s;
+  try {
+    s = C.read(STATE_FILE, null, env);
+  } catch {
+    return null; // damaged JSON must not break admission for every job (it used to throw bad_config)
+  }
+  if (!s || typeof s !== "object" || Array.isArray(s)) return null;
   return {
     enabled: !!s.enabled,
-    state: s.state || "active",
+    state: typeof s.state === "string" ? s.state : "active",
     paused: !!s.paused,
-    reason: s.reason || null,
-    parkedModels: Array.isArray(s.parkedModels) ? s.parkedModels : [],
+    reason: typeof s.reason === "string" ? s.reason.slice(0, 300) : null,
+    parkedModels: Array.isArray(s.parkedModels) ? s.parkedModels.filter((m) => m && typeof m === "object" && typeof m.publicId === "string") : [],
     parkedAt: s.parkedAt || null,
     lastJobAt: Number(s.lastJobAt) || 0,
     detectStreak: Number(s.detectStreak) || 0,
     clearSince: s.clearSince || null,
     updatedAt: s.updatedAt || null,
+    pid: Number(s.pid) || null,
+    pollIntervalSec: Number(s.pollIntervalSec) || null,
   };
 }
 
-function writeGamingState(env, state) {
+function pidAlive(pid) {
+  if (!pid || pid <= 0) return false;
   try {
-    C.write(STATE_FILE, { ...state, updatedAt: new Date().toISOString() }, env);
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e && e.code === "EPERM";
+  }
+}
+
+/**
+ * Live gaming pause as seen by admission (provider gate and hub daemon). A pause only counts while the provider process
+ * that wrote it is still alive and still refreshing the file: if the provider crashed or was killed while paused, the
+ * leftover file must not keep this PC paused forever.
+ */
+function gamingPauseActive(env = process.env, now = Date.now()) {
+  const gs = readGamingState(env);
+  if (!gs || !gs.enabled || !gs.paused) return false;
+  if (!pidAlive(gs.pid)) return false;
+  const t = Date.parse(gs.updatedAt || "");
+  if (!Number.isFinite(t)) return false;
+  const poll = gs.pollIntervalSec && gs.pollIntervalSec > 0 ? gs.pollIntervalSec : 5;
+  // Generous: a tick can spend minutes unloading several models before it persists again. A dead writer pid is the main
+  // crash signal; the heartbeat only bounds a pause whose pid was reused by an unrelated process.
+  const staleMs = Math.max(10 * 60000, poll * 6 * 1000 + 30000);
+  if (now - t > staleMs) return false;
+  return true;
+}
+
+function writeGamingState(env, state) {
+  let tmp = null;
+  try {
+    const dir = C.home(env);
+    fs.mkdirSync(dir, { recursive: true });
+    const p = statePath(env);
+    try {
+      if (fs.lstatSync(p).isSymbolicLink()) return; // never replace through / onto a symlink
+    } catch {}
+    tmp = path.join(dir, STATE_FILE + "." + process.pid + "." + crypto.randomBytes(6).toString("hex") + ".tmp");
+    const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0);
+    const fd = fs.openSync(tmp, flags, 0o600);
+    try {
+      fs.writeFileSync(fd, JSON.stringify({ ...state, pid: process.pid, updatedAt: new Date().toISOString() }, null, 2));
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, p);
+    tmp = null;
+    try {
+      fs.chmodSync(p, 0o600);
+    } catch {}
   } catch {
     // read-only worker home: keep state in memory
+  } finally {
+    if (tmp) {
+      try { fs.unlinkSync(tmp); } catch {}
+    }
   }
 }
 
@@ -142,14 +222,29 @@ class GamingMonitor {
   }
 
   #persist() {
-    writeGamingState(this.env, this.state);
+    let poll = 5;
+    try {
+      poll = this.settings().gaming.pollIntervalSec;
+    } catch {}
+    writeGamingState(this.env, { ...this.state, pollIntervalSec: poll });
   }
 
   start() {
     if (this.timer) return;
     const { gaming } = this.settings();
+    // A previous run that crashed or was killed while idle-unloaded left its offered models unloaded on the backend.
+    // Remember them as parked so they stay advertised and are reloaded before the next job (instead of vanishing
+    // from offers and failing with "model not loaded").
+    if (gaming.enabled && !this.state.parkedModels.length) {
+      const prev = readGamingState(this.env);
+      if (prev && prev.enabled && prev.parkedModels.length) {
+        this.state.parkedModels = prev.parkedModels.map((m) => ({ publicId: m.publicId, backendId: typeof m.backendId === "string" ? m.backendId : m.publicId, details: m.details && typeof m.details === "object" ? m.details : null }));
+        this.state.parkedAt = prev.parkedAt || this.now();
+        this.state.state = "idle_unloaded";
+      }
+    }
     this.state.enabled = gaming.enabled;
-    this.state.state = "active";
+    if (!this.state.parkedModels.length) this.state.state = "active";
     this.state.paused = false;
     this.state.reason = null;
     this.state.detectStreak = 0;
@@ -336,14 +431,20 @@ class GamingMonitor {
    */
   async ensureModelLoaded(modelId) {
     if (!this.isParked(modelId)) return { reloaded: false, elapsedMs: 0 };
-    if (this._reloading) return this._reloading;
+    if (this._reloading) {
+      // Another reload is running. It may be for a different parked model, so wait for it and re-check this one.
+      await this._reloading.catch(() => {});
+      return this.ensureModelLoaded(modelId);
+    }
     const t0 = this.now();
     const { config, gaming } = this.settings();
     this._reloading = (async () => {
       const res = await this.#reloadParked(config, gaming, modelId || null);
       if (!res.ok) {
         const msg = (res.failed || []).map((f) => `${f.publicId}: ${f.error}`).join("; ") || "reload failed";
-        throw Object.assign(new Error(`could not reload parked model ${modelId || ""}: ${msg}`), { code: "reload_failed" });
+        // The detail can name local commands, paths or backend URLs: keep it in the owner's log, not in the buyer's error.
+        this.log(`[gaming] reload failed for parked model ${modelId || ""}: ${msg}`);
+        throw Object.assign(new Error("could not reload the parked model"), { code: "reload_failed" });
       }
       this.state.lastJobAt = this.now();
       if (!this.state.parkedModels.length && !this.state.paused) this.state.state = "active";
@@ -359,6 +460,7 @@ class GamingMonitor {
 module.exports = {
   STATE_FILE,
   readGamingState,
+  gamingPauseActive,
   writeGamingState,
   clearGamingState,
   gamingSettings,

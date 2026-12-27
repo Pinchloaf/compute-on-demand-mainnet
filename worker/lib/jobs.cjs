@@ -241,7 +241,7 @@ async function promptFit({ base, config, model, messages, ctx, label, signal }) 
  * Provider pre-flight for a chat job BEFORE the buyer locks anything (provider reserve request): same message
  * normalisation and model choice as the llm_chat handler, then the context-window check. { ok, message?, tokens }.
  */
-async function preflightLlm(a, { config, caps, signal } = {}) {
+async function preflightLlm(a, { config, caps, signal, localOnly = false } = {}) {
   try {
     const messages = [];
     for (const m of (a && a.messages) || []) if (m && typeof m.content === "string" && m.content.length && ["system", "user", "assistant"].includes(m.role)) messages.push({ role: m.role, content: m.content });
@@ -250,7 +250,11 @@ async function preflightLlm(a, { config, caps, signal } = {}) {
     const model = publicModelId(lms, a.model || config.backends.lmstudio.defaultModel || (lms.models || [])[0]);
     const ctx = contextWindow(lms, model);
     const label = lms.server || "LLM server";
-    const fit = await promptFit({ base: checkUrl(config.backends.lmstudio.url, config), config, model, messages, ctx, label, signal });
+    // localOnly (Gaming PC mode, model parked / unloaded): never contact the backend, because a tokenize request can make
+    // some servers load the model again. The byte-based estimate still refuses prompts that clearly cannot fit.
+    const fit = localOnly
+      ? await promptFit({ base: null, config, model, messages, ctx, label: "estimate", signal })
+      : await promptFit({ base: checkUrl(config.backends.lmstudio.url, config), config, model, messages, ctx, label, signal });
     return fit.ok ? { ok: true, tokens: fit.tokens } : { ok: false, tokens: fit.tokens, message: `prompt too long for ${model} on ${label}: ${fit.exact ? "" : "about "}${fit.tokens} tokens do not fit its ${ctx}-token context window; nothing was locked` };
   } catch {
     return { ok: true }; // never block a job on a failed pre-check; the run-time check still applies

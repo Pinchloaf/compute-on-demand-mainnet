@@ -71,8 +71,9 @@ class Worker {
     const freeSlots = policy.maxConcurrentJobs - this.running.size;
     const base = { policy, caps, freeSlots };
     if (control.paused) return { ...base, accepting: false, reason: "paused" + (control.reason ? `: ${control.reason}` : "") };
-    const gs = GM.readGamingState(this.env);
-    if (gs && gs.enabled && gs.paused) return { ...base, accepting: false, reason: "paused (gaming mode" + (gs.reason ? `: ${gs.reason}` : "") + ")" };
+    // Only a live pause counts: a gaming-state.json left behind by a crashed provider is ignored (see gamingPauseActive).
+    // The detection reason names local processes, so buyers only ever see a generic "paused (gaming mode)".
+    if (GM.gamingPauseActive(this.env)) return { ...base, accepting: false, reason: "paused (gaming mode)" };
     if (!inHours(policy.activeHours)) return { ...base, accepting: false, reason: `outside active hours ${policy.activeHours}` };
     // jobs this PC ran through the decentralized node today (worker/lib/admission.cjs) count too
     const node = C.read("admission-state.json", {}, this.env) || {};

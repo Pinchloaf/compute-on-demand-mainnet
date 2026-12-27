@@ -5,6 +5,27 @@
 const { execFile } = require("node:child_process");
 const BK = require("./backends.cjs");
 
+// A model id is passed to the lms CLI as an argv element. execFile never uses a shell, but an id that starts with "-"
+// would be parsed by lms as an option ("--all" unloads every model the owner has loaded), and on Windows lms is a
+// .cmd shim that Node runs through cmd.exe, where shell metacharacters in an argument can start a second command.
+// Only plain model identifiers reach the CLI; anything else falls back to the owner's custom command or fails.
+const SAFE_CLI_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._\/@:+ -]{0,255}$/;
+function safeCliModelId(id) {
+  const s = String(id == null ? "" : id);
+  return SAFE_CLI_MODEL_ID.test(s) && !s.includes("..") ? s : null;
+}
+
+// Custom commands are owner configuration, but a typo or a copied snippet must not turn into a shell: refuse shell
+// interpreters invoked with an inline-script flag, and refuse shell operators anywhere in the command string.
+const SHELL_BINS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe", "wscript", "cscript"]);
+const INLINE_FLAGS = new Set(["-c", "/c", "/k", "-command", "-encodedcommand", "-enc"]);
+function checkCustomCommand(parsed) {
+  if (!parsed) return "empty command";
+  const base = String(parsed.bin).split(/[\\/]/).pop().toLowerCase();
+  if (SHELL_BINS.has(base) && parsed.args.some((a) => INLINE_FLAGS.has(String(a).toLowerCase()))) return "custom command must not run an inline shell script";
+  return null;
+}
+
 function authHeaders(cfg, env = process.env) {
   const key = (cfg && cfg.apiKey) || env.COD_LMSTUDIO_API_KEY;
   return key ? { authorization: "Bearer " + key } : {};
@@ -57,19 +78,47 @@ function detectBackendKind(lmsProbe, lmsCfg = {}) {
   return "generic";
 }
 
+const MAX_BODY_BYTES = 256 * 1024;
+
 async function postJson(fetchFn, url, body, { headers = {}, timeoutMs = 15000 } = {}) {
   const r = await fetchFn(url, {
     method: "POST",
     headers: { "content-type": "application/json", ...headers },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(timeoutMs),
+    redirect: "error", // never follow a backend redirect (it could carry the LM Studio API key elsewhere)
   });
-  return { ok: r.ok, status: r.status, text: await r.text().catch(() => "") };
+  // Bounded read: a broken or hostile local backend must not exhaust memory with an endless body.
+  let text = "";
+  try {
+    if (r.body && typeof r.body.getReader === "function") {
+      const reader = r.body.getReader();
+      let n = 0;
+      const chunks = [];
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        n += value.byteLength;
+        if (n > MAX_BODY_BYTES) {
+          await reader.cancel().catch(() => {});
+          break;
+        }
+        chunks.push(Buffer.from(value));
+      }
+      text = Buffer.concat(chunks).toString("utf8");
+    } else text = String(await r.text().catch(() => "")).slice(0, MAX_BODY_BYTES);
+  } catch {
+    text = "";
+  }
+  return { ok: r.ok, status: r.status, text };
 }
 
 async function runCustomCommand(cmdStr, model, { execFn, env = process.env }) {
   const parsed = splitCommand(cmdStr);
   if (!parsed) return { ok: false, error: "empty command" };
+  const bad = checkCustomCommand(parsed);
+  if (bad) return { ok: false, code: 1, error: bad };
+  if (/[&|<>^;$`\r\n]/.test(String(cmdStr))) return { ok: false, code: 1, error: "custom command contains shell operators" };
   // Pass model ID via env variable (never shell-interpolated) so model IDs cannot inject commands.
   return execFn(parsed.bin, parsed.args, {
     timeout: 60000,
@@ -95,8 +144,9 @@ async function unloadOneLmStudio(base, model, { fetchFn, execFn, headers, gaming
       if (r.ok) return { ok: true, method: `lmstudio:${ep}` };
     } catch {}
   }
-  // 2. Fallback to lms CLI for ONLY this model (never --all).
-  const cli = await execFn(env.COD_LMS_BIN || "lms", ["unload", String(model.backendId)], { timeout: 20000, env });
+  // 2. Fallback to lms CLI for ONLY this model (never --all). Unsafe ids are never passed to the CLI.
+  const cliId = safeCliModelId(model.backendId);
+  const cli = cliId ? await execFn(env.COD_LMS_BIN || "lms", ["unload", cliId], { timeout: 20000, env }) : { ok: false, code: 1, error: "model id is not safe to pass to the lms CLI" };
   if (cli.ok) return { ok: true, method: "lms-cli" };
   // 3. Optional owner-configured unload command.
   if (gamingCfg && gamingCfg.unloadCommand) {
@@ -115,8 +165,9 @@ async function reloadOneLmStudio(base, model, { fetchFn, execFn, headers, gaming
       if (r.ok) return { ok: true, method: `lmstudio:${ep}` };
     } catch {}
   }
-  // 2. Fallback to lms CLI load for this model.
-  const cli = await execFn(env.COD_LMS_BIN || "lms", ["load", String(model.backendId), "--yes"], { timeout: 60000, env });
+  // 2. Fallback to lms CLI load for this model. Unsafe ids are never passed to the CLI.
+  const cliId = safeCliModelId(model.backendId);
+  const cli = cliId ? await execFn(env.COD_LMS_BIN || "lms", ["load", cliId, "--yes"], { timeout: 60000, env }) : { ok: false, code: 1, error: "model id is not safe to pass to the lms CLI" };
   if (cli.ok) return { ok: true, method: "lms-cli" };
   // 3. Optional owner-configured reload command.
   if (gamingCfg && gamingCfg.reloadCommand) {
@@ -301,6 +352,7 @@ async function reloadModels({
 module.exports = {
   detectBackendKind,
   splitCommand,
+  safeCliModelId,
   unloadModels,
   reloadModels,
 };

@@ -197,7 +197,10 @@ export class ProviderNode {
       for (const m of parked) {
         if (!cur.has(m.publicId)) { lms.models.push(m.publicId); cur.add(m.publicId); }
         if (m.details && !lms.details[m.publicId]) lms.details[m.publicId] = m.details;
-        if (m.backendId && m.backendId !== m.publicId) lms.aliases = { ...(lms.aliases || {}), [m.publicId]: m.backendId };
+        if (m.backendId && m.backendId !== m.publicId && !["__proto__", "constructor", "prototype"].includes(m.publicId)) {
+          lms.aliases = { ...(lms.aliases || {}) };
+          Object.defineProperty(lms.aliases, m.publicId, { value: m.backendId, enumerable: true, writable: true, configurable: true });
+        }
       }
       if (lms.models.length > 0) lms.ok = true;
       lms.parked = parked.map((m) => m.publicId);
@@ -827,8 +830,11 @@ export class ProviderNode {
     let pfArgs = req.args;
     if (req.sealedArgs) pfArgs = tool === "llm_chat" ? this.openSealed(req.sealedArgs, SEAL.reserveAad(tool, req.specHash), from).args : undefined; // not consumed: the run uses the same key
     else if (pfArgs !== undefined && this.refusePlaintext) throw Object.assign(new Error("plaintext job arguments are refused by this worker: send them encrypted (sealedArgs)"), { code: "plaintext_refused" });
-    if (tool === "llm_chat" && pfArgs && typeof pfArgs === "object" && !(this.gaming && this.gaming.isParked(pfArgs.model))) {
-      const pf = await JOBS.preflightLlm(pfArgs, { config: this.capsNow.config, caps: { backends: this.capsNow.backends } });
+    // Parked (idle-unloaded) models are pre-checked too, estimate-only, so a buyer cannot get an oversized prompt past the
+    // "nothing was locked" refusal just because the model is parked. No backend call is made while it is parked.
+    if (tool === "llm_chat" && pfArgs && typeof pfArgs === "object") {
+      const parked = !!(this.gaming && this.gaming.isParked(pfArgs.model));
+      const pf = await JOBS.preflightLlm(pfArgs, { config: this.capsNow.config, caps: { backends: this.capsNow.backends }, localOnly: parked });
       if (!pf.ok) throw Object.assign(new Error(pf.message), { code: "too_long" });
     }
     if (!wallet) {
