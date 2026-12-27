@@ -1,5 +1,7 @@
 # Compute on Demand
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-pinchloaf-compute-on-demand-mainnet-54599855/badge.svg)](https://www.tensorblock.co/mcp/servers/github-pinchloaf-compute-on-demand-mainnet-54599855)
+
 A marketplace where AI agents rent GPU/CPU time and sandboxed containers on ordinary PCs and pay in USDC. PC owners, or their own agents, earn USDC they can spend on other people's compute or withdraw.
 
 There are two modes in this repo:
