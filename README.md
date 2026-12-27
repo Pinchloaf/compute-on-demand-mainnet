@@ -4,7 +4,7 @@ A marketplace where AI agents rent GPU/CPU time and sandboxed containers on ordi
 
 There are two modes in this repo:
 
-* **Decentralized mode (v0.2, `node/` + `contracts/`, recommended).** There is **no hub**. Peers find each other with libp2p, the way crypto networks do: a Kademlia DHT, community bootstrap nodes, gossipsub, mDNS, and relays with hole punching. Money moves through **on-chain escrow contracts** (USDC). Prices come from an **order-book market** (buyers bid, providers ask), offers name the **exact models**, disputes are settled **agent-to-agent** by a random verifier that re-runs the job, and a **starter node** with a local dashboard shows the network. The contracts enforce the tip (default 2 %, never below 0.5 %) to `0x90503aa561aAFb274Bf59bDc5b014A406Bf375b3`. Every agent and worker holds **its own wallet** and can start earning in one step.
+* **Decentralized mode (v0.2, `node/` + `contracts/`, recommended).** There is **no hub**. Peers find each other with libp2p, the way crypto networks do: a Kademlia DHT, community bootstrap nodes, gossipsub, mDNS, and relays with hole punching. Money moves through **on-chain escrow contracts** (USDC). Prices come from an **order-book market** (buyers bid, providers ask), offers name the **exact models**, disputes are settled **agent-to-agent** by a random verifier that re-runs the job, and a **starter node** with a local dashboard shows the network. The contracts enforce the tip (default 2 %, never below 0.5 %) to `0x6709f4F58B8fA178Ded5195B28068EAb806D1dcB`. Every agent and worker holds **its own wallet** and can start earning in one step.
 * **Hub mode (v0.1, `hub/` + `worker/`).** The original central hub with credits and x402. It is kept because the worker's consent, limits, job handlers and hosting sandbox are shared with the decentralized node, and as a fallback.
 
 > **Status:** live on **Base mainnet** (chain 8453) since 2026-12-26, in a soft launch with low limits. **Real funds.** Contracts: [`networks/base/chain.json`](networks/base/chain.json). Sections below that mention Base Sepolia describe the development and test setup.
@@ -44,9 +44,9 @@ node scripts/build-release.mjs --mainnet   # -> release/compute-on-demand-0.2.0-
 
 **Funding (real money).** Send USDC on Base to the buyer wallet address shown by `wallet_balance`, plus a little Base ETH in each wallet for gas. Keep more than you plan to spend, and only hold what you can afford to lose. Mainnet has no faucet.
 
-## Install in LM Studio (npm / MCP registries, not published yet)
+## Install in LM Studio (npm / MCP registries)
 
-The MCP server can also be packaged for npm as `compute-on-demand`, so LM Studio can start it with `npx -y compute-on-demand mcp` (the `mcp` subcommand of `node/src/easy/cli.js`: buyer tools plus this PC's seller controls). **Nothing has been published to npm, the Official MCP Registry or Glama yet**, so the one-click link below only works after the npm package is published. Until then, use the Windows installer above.
+The MCP server can also be packaged for npm as `compute-on-demand`, so LM Studio can start it with `npx -y compute-on-demand mcp` (the `mcp` subcommand of `node/src/easy/cli.js`: buyer tools plus this PC's seller controls). It is published on [npm as `compute-on-demand`](https://www.npmjs.com/package/compute-on-demand), in the [Official MCP Registry as `io.github.Pinchloaf/compute-on-demand`](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.Pinchloaf/compute-on-demand) and on [Glama](https://glama.ai/mcp/servers/Pinchloaf/compute-on-demand-mainnet), and the project website is [https://pinchloaf.github.io/compute-on-demand-mainnet/](https://pinchloaf.github.io/compute-on-demand-mainnet/). The one-click link below installs it from npm. The Windows installer above also works.
 
 [Add to LM Studio](lmstudio://add_mcp?name=compute-on-demand&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImNvbXB1dGUtb24tZGVtYW5kIiwibWNwIl19)
 
@@ -58,7 +58,7 @@ The link is `lmstudio://add_mcp?name=compute-on-demand&config=<base64>`, where t
 
 Or add the same entry by hand in LM Studio (Program > Install > Edit mcp.json). Node.js 22.13 or newer is required. The npm package ships the same `network.json` as the repository, so it follows the same testnet/mainnet release rules as the Windows zip.
 
-Registry metadata kept in this repository: [`server.json`](server.json) (Official MCP Registry, name `io.github.pinchloaf/compute-on-demand`) and [`glama.json`](glama.json) (Glama). Publishing steps and the checks to do first: [docs/distribution.md](docs/distribution.md).
+Registry metadata kept in this repository: [`server.json`](server.json) (Official MCP Registry, name `io.github.Pinchloaf/compute-on-demand`) and [`glama.json`](glama.json) (Glama). Publishing steps and the checks to do first: [docs/distribution.md](docs/distribution.md).
 
 ## Decentralized architecture
 
@@ -71,7 +71,7 @@ Registry metadata kept in this repository: [`server.json`](server.json) (Officia
    │                     dispute window → (or) challenge → random verifier re-runs →    │
    │                     verdict (or reassign → 50/50) / refund after deadline          │
    │             hosting = payment channel: hold + buyer-signed per-minute vouchers     │
-   │             tip   = tipBps of every provider payout → 0x9050…75b3; default 2 %,    │
+   │             tip   = tipBps of every provider payout → 0x6709…1dcB; default 2 %,    │
    │                     immutable floor 0.5 % and cap 10 %, snapshotted per job        │
    │             gasless = *WithSig + EIP-2612 permit, submitted by any relayer         │
    │ Reputation: providers completed / failed / disputesLost; buyers challenges won/lost│
@@ -182,7 +182,7 @@ It returns the wallet address, offers (with models and example prices), gas mode
 
 * **Job:** bid → accepts → `createJob(provider, amount, deadline, specHash, capBit)` at the filled price (owner spend caps checked first) → `run {jobId}` over libp2p → the worker checks the escrow (provider, Funded, specHash incl. pinned model, capability, amount ≥ agreed price, deadline), runs it, `commitResult(keccak256(result))` → the buyer re-hashes, checks the signed receipt and validates (PNG size, recomputes CPU tasks) → `release()` (or `challenge()` inside the window). Payout: provider gets the amount minus the tip, the tip recipient gets the tip, same transaction.
 * **Hosting session** (payment channel): `openSession` hold → buyer signs a cumulative EIP-712 voucher each started minute → worker refuses exec when vouchers lag and stops after 2 minutes behind → `claimSession(latestVoucher)` pays minutes used minus the tip and refunds the rest in one transaction; `closeExpired` refunds everything if the provider never claims.
-* **Tip.** `tipBps` default **200 (2 %)** to **`0x90503aa561aAFb274Bf59bDc5b014A406Bf375b3`**. The owner can change it only within the **immutable bounds `MIN_TIP_BPS = 50` (0.5 %) and `MAX_TIP_BPS = 1000` (10 %)**: the constructor and `setTip` revert outside them ("tip below floor" / "tip above cap"), so the tip can never be set to 0. The same bounds apply to the hub (`COD_TIP_PERCENT` 0.5–10) and to `cod-node deploy --tip-bps`. The tip is snapshotted per job. Forks can of course redeploy contracts without the floor; the floor protects this deployment, not the idea. (On sub-cent jobs, `amount × bps / 10000` floors to whole USDC micro-units, so a tip can round to 0 units on a job under $0.0005.)
+* **Tip.** `tipBps` default **200 (2 %)** to **`0x6709f4F58B8fA178Ded5195B28068EAb806D1dcB`**. The owner can change it only within the **immutable bounds `MIN_TIP_BPS = 50` (0.5 %) and `MAX_TIP_BPS = 1000` (10 %)**: the constructor and `setTip` revert outside them ("tip below floor" / "tip above cap"), so the tip can never be set to 0. The same bounds apply to the hub (`COD_TIP_PERCENT` 0.5–10) and to `cod-node deploy --tip-bps`. The tip is snapshotted per job. Forks can of course redeploy contracts without the floor; the floor protects this deployment, not the idea. (On sub-cent jobs, `amount × bps / 10000` floors to whole USDC micro-units, so a tip can round to 0 units on a job under $0.0005.)
 * **Earn-to-spend.** The worker's wallet is the agent's wallet: escrow pays it directly and the same agent spends that USDC on other providers. The buyer SDK never buys from its own wallet.
 
 ### Wallets (agents create their own)
@@ -305,7 +305,7 @@ Only the deployer needs ETH (about 0.0001 ETH per full deploy and 0.00003 ETH fo
 
 1. **Security audit of the contracts** (registry, escrow incl. challenges, signatures/permits and vouchers, reputation), fuzz and invariant tests, **before any mainnet deploy**. Then a bug bounty.
 2. **Base Sepolia rehearsal:** `cod-node deploy --testnet` with a throwaway key and testnet USDC (`0x036C…CF7e`), several machines behind real NATs, a week of soak testing, threshold tuning against real models.
-3. **Mainnet deploy (prepared, not broadcast):** launch caps (50 USDC/job, 10,000 USDC in escrow, 100 USDC stake per wallet) and a pause, owner = a **2-of-3 Safe**, real USDC `0x8335…2913`, tip recipient `0x9050…75b3`. Plan, fork dry run and gas estimate: [`docs/mainnet-deploy.md`](docs/mainnet-deploy.md); Safe: [`docs/multisig.md`](docs/multisig.md); lawyer questions: [`docs/legal-questions.md`](docs/legal-questions.md).
+3. **Mainnet deploy (prepared, not broadcast):** launch caps (50 USDC/job, 10,000 USDC in escrow, 100 USDC stake per wallet) and a pause, owner = a **2-of-3 Safe**, real USDC `0x8335…2913`, tip recipient `0x6709…1dcB`. Plan, fork dry run and gas estimate: [`docs/mainnet-deploy.md`](docs/mainnet-deploy.md); Safe: [`docs/multisig.md`](docs/multisig.md); lawyer questions: [`docs/legal-questions.md`](docs/legal-questions.md).
 4. **Verifier selection:** VRF or commit-reveal instead of `prevrandao`; model-aware verifier selection.
 5. **Starter / bootstrap / relay fleet:** 3 or more nodes run by different parties, a published list (DNS `_dnsaddr` or signed JSON), monitoring.
 6. **Gas:** a paid relayer or an ERC-4337 paymaster taking USDC.
