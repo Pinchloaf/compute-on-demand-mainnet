@@ -131,7 +131,7 @@ async function probeLmStudio(cfg, config) {
     return { ok: models.length > 0, models, details, ...aliasField, server: server || "LLM server", loadedContext, slots, reason: models.length ? undefined : notLoaded.size && !allowJit ? `no chat model loaded (${notLoaded.size} downloaded but not loaded; load one in LM Studio, or set backends.lmstudio.allowJitLoad to let buyers load them)` : "no chat model loaded" };
   } catch (e) {
     // a cluster front that hangs after a lost shard shows up here first (the /v1/models call times out): say so
-    return { ok: false, reason: CL.clusterConfig(cfg) ? "cluster unhealthy: front did not answer (" + e.message + ")" : e.message };
+    return { ok: false, reason: CL.clusterConfig(cfg) ? "cluster unhealthy: front did not answer (" + CL.redactClusterDetail(e && e.message) + ")" : e.message };
   }
 }
 /** Cached cluster health of this worker's LLM front (null when it is not a cluster front). Cheap enough for every bid. */
@@ -143,7 +143,7 @@ async function clusterHealth(config) {
     const base = checkUrl(cfg.url, config);
     return await CL.check({ base, headers: authHeaders(cfg), cfg: cl, model: cfg.defaultModel || undefined });
   } catch (e) {
-    return { ok: false, reason: e.message, nodes: cl.workers.length + 1, workers: cl.workers.length };
+    return { ok: false, reason: CL.redactClusterDetail(e && e.message), nodes: cl.workers.length + 1, workers: cl.workers.length };
   }
 }
 /** Job time limit for a cluster front (undefined = not a cluster: the worker default applies). roomSec = time to the escrow deadline. */

@@ -8,6 +8,17 @@ const number = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const NUMERIC = ["paramsB", "contextLength", "tokensPerSec", "maxResolution"];
 const TEXT = ["family", "quant"];
 
+// A cluster label is free text chosen by the provider: drop anything that looks like an IP, path or local hostname.
+function cleanClusterLabel(v) {
+  if (typeof v !== "string") return null;
+  return v
+    .replace(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?::\d{1,5})?\b/g, "")
+    .replace(/[A-Za-z]:[\\/][^\s"'<>|]+/g, "")
+    .replace(/(^|[\s"'(=:])(?:\/[\w.~-]+){2,}\/?/g, "$1")
+    .replace(/\b(?:localhost|[\w-]+(?:\.[\w-]+)*\.(?:local|lan|internal|home|ts\.net))(?::\d{1,5})?\b/gi, "")
+    .replace(/\s+/g, " ").trim().slice(0, 60);
+}
+
 function cleanModel(m) {
   if (!obj(m) || typeof m.id !== "string" || !m.id || m.id.length > 300) return null;
   const out = { ...m };
@@ -16,7 +27,7 @@ function cleanModel(m) {
   if ("loras" in m) out.loras = strings(m.loras, 50);
   // Never allow worker IPs or extra cluster fields through gossip offers
   if ("cluster" in m) {
-    if (obj(m.cluster)) out.cluster = { nodes: number(m.cluster.nodes), label: text(m.cluster.label, 60) };
+    if (obj(m.cluster)) out.cluster = { nodes: number(m.cluster.nodes), label: cleanClusterLabel(m.cluster.label) };
     else delete out.cluster;
   }
   return out;

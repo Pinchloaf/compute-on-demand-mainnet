@@ -576,7 +576,10 @@ export function getClusterSetup(L) {
   const cfg = C.loadConfig(env);
   const lm = (cfg.backends && cfg.backends.lmstudio) || {};
   const cl = lm.cluster && typeof lm.cluster === "object" ? lm.cluster : null;
-  const workers = (clusterJson && Array.isArray(clusterJson.rpc) && clusterJson.rpc) || (cl && Array.isArray(cl.workers) && cl.workers) || [];
+  // cluster.json may have been edited by hand: only show workers that pass the same address check, so the generated
+  // worker commands can never carry shell metacharacters from a tampered file.
+  const rawWorkers = (clusterJson && Array.isArray(clusterJson.rpc) && clusterJson.rpc) || (cl && Array.isArray(cl.workers) && cl.workers) || [];
+  const workers = rawWorkers.flatMap((w) => { try { return [CL.parseWorkerAddress(w)]; } catch { return []; } });
   const enabled = !!(cl && cl.enabled !== false && workers.length);
   const suggested = CL.suggestTensorSplit({ localGpusGb: clusterJson?.tensorSplit?.gpus || [], workerCount: Math.max(1, workers.length) });
   return {

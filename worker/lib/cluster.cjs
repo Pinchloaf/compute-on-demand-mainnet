@@ -11,6 +11,29 @@
 // rpc-server is NOT probed with a TCP connect: it serves one client at a time (listen backlog 1), so probes would
 // queue behind the front's connection and give false "down" answers.
 
+
+/**
+ * Reasons from the cluster health check reach remote buyers (pre-flight refusal: "model cluster is unhealthy right now (...)").
+ * A backend error body can echo worker addresses ("failed to connect to RPC server 192.168.x.x:50052"), model paths or
+ * hostnames, so strip anything address-, path- or host-shaped before the reason leaves this module.
+ */
+function redactClusterDetail(text) {
+  return String(text == null ? "" : text)
+    .replace(/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?::\d{1,5})?\b/g, "<addr>")
+    .replace(/\[?[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){2,7}\]?(?::\d{1,5})?/g, (m) => (m.includes(":") && /[a-fA-F]|::/.test(m) ? "<addr>" : m))
+    .replace(/[A-Za-z]:[\\/][^\s"'<>|]+/g, "<path>")
+    .replace(/(^|[\s"'(=:])(?:\/[\w.~-]+){2,}\/?/g, "$1<path>")
+    .replace(/\b(?:localhost|[\w-]+(?:\.[\w-]+)*\.(?:local|lan|internal|home|ts\.net))(?::\d{1,5})?\b/gi, "<host>")
+    .slice(0, 200);
+}
+
+
+/** Cluster label as it may appear in public offers: never an address, path or hostname, even if the owner typed one. */
+function publicClusterLabel(label) {
+  const t = redactClusterDetail(label == null ? "" : String(label)).replace(/<(addr|path|host)>/g, "").replace(/\s+/g, " ").trim().slice(0, 60);
+  return t || "llama.cpp RPC cluster";
+}
+
 const REG = new Map(); // front base url -> { at, res, canaryAt, canaryOk }
 const PROG = new Map(); // front base url -> Map(slot id -> { n: tokens decoded so far, at: when it last changed })
 
@@ -25,7 +48,7 @@ function clusterConfig(lm) {
   const workers = (Array.isArray(c.workers) ? c.workers : []).map((w) => String(w).trim()).filter(Boolean).slice(0, 32);
   return {
     workers,
-    label: c.label ? String(c.label).slice(0, 60) : "llama.cpp RPC cluster",
+    label: publicClusterLabel(c.label),
     expectedTokensPerSec: Number(c.expectedTokensPerSec) > 0 ? Number(c.expectedTokensPerSec) : null,
     healthTimeoutMs: num(c.healthTimeoutMs, 3000, 200, 30000),
     canaryTimeoutMs: num(c.canaryTimeoutMs, 30000, 1000, 120000),
@@ -85,6 +108,7 @@ async function check({ base, headers = {}, cfg, model }) {
   const nodes = cfg.workers.length + 1;
   const done = (res, patch = {}) => {
     const full = { nodes, workers: cfg.workers.length, ...res };
+    if (full.reason != null) full.reason = redactClusterDetail(full.reason);
     REG.set(key, { ...st, ...patch, at: Date.now(), res: full });
     return full;
   };
@@ -436,7 +460,7 @@ function buildClusterFiles({
     cluster: {
       enabled: true,
       workers: normalized,
-      label: String(label || "LAN / Tailscale cluster").trim().slice(0, 60) || "LAN / Tailscale cluster",
+      label: publicClusterLabel(label || "LAN / Tailscale cluster"),
       expectedTokensPerSec: Math.max(1, Number(expectedTokensPerSec) || 7),
       expectedPromptTokensPerSec: Math.max(1, Number(expectedPromptTokensPerSec) || 40),
       jobTimeLimitSec: Math.round(num(jobTimeLimitSec, 120, 20, 420)),
@@ -448,6 +472,6 @@ function buildClusterFiles({
 
 module.exports = {
   thinkingMode, clusterConfig, check, watch, reset, recordSpeed, speedOf, estimate,
-  rpcHello, probeWorkers, closeProbes,
+  rpcHello, probeWorkers, closeProbes, redactClusterDetail, publicClusterLabel,
   isAllowedWorkerHost, parseWorkerAddress, suggestTensorSplit, buildClusterFiles,
 };

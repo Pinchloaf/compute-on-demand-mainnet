@@ -22,6 +22,13 @@ if [[ "$RPC_HOST" =~ ^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,
 else
   echo "RPC_HOST $RPC_HOST must be a private LAN or Tailscale IPv4 address (hostnames and public IPs are refused)" >&2; exit 2
 fi
+# Port and thread count go straight into rpc-server's argv: digits only, port 1024-65535 (no flags, no leading zeros)
+if ! [[ "$RPC_PORT" =~ ^[1-9][0-9]{3,4}$ ]] || (( 10#$RPC_PORT < 1024 || 10#$RPC_PORT > 65535 )); then
+  echo "RPC_PORT must be a port number between 1024 and 65535" >&2; exit 2
+fi
+if ! [[ "$THREADS" =~ ^[1-9][0-9]{0,3}$ ]]; then
+  echo "THREADS must be a whole number between 1 and 9999" >&2; exit 2
+fi
 mkdir -p "$CACHE" "$(dirname "$0")/logs" 2>/dev/null || true
 BIN_DIR="$(cd "$(dirname "$RPC_BIN")" && pwd)"
 run() { LD_LIBRARY_PATH="$BIN_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" LLAMA_CACHE="$CACHE" "$RPC_BIN" -H "$RPC_HOST" -p "$RPC_PORT" -t "$THREADS" -c; }

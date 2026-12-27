@@ -386,7 +386,7 @@ async function lmChatStream(base, config, { model, messages, maxTokens, temperat
   const timer = softDeadlineAt ? setTimeout(() => { soft = true; ac.abort(); }, Math.max(0, softDeadlineAt - Date.now())) : null;
   const t0 = Date.now();
   if (progress) progress.at = 0; // a retry re-reads the prompt: no token yet
-  let text = "", reasoning = "", finish = "", usage = null, timings = null, chunks = 0, rChunks = 0, tFirst = 0, tLast = 0, thinkIgnored = false;
+  let text = "", reasoning = "", finish = "", usage = null, timings = null, chunks = 0, rChunks = 0, cChunks = 0, tFirst = 0, tLast = 0, thinkIgnored = false;
   const lost = (e) => {
     if (signal && signal.aborted) return e; // hard abort: keep its reason (time limit, cluster lost)
     const code = (e && e.cause && (e.cause.code || e.cause.message)) || (e && e.message) || "connection error";
@@ -406,6 +406,9 @@ async function lmChatStream(base, config, { model, messages, maxTokens, temperat
     if (!r.ok) await chatHttpError(r, label, config.backends.lmstudio);
     const dec = new TextDecoder();
     let pending = "";
+    // A stream that never sends a newline (broken or hostile backend) must not buffer without bound.
+    const MAX_SSE_LINE = 1_000_000;
+    const MAX_SSE_TEXT = 4_000_000;
     const eat = (line) => {
       if (!line.startsWith("data:")) return;
       const d = line.slice(5).trim();
@@ -419,6 +422,7 @@ async function lmChatStream(base, config, { model, messages, maxTokens, temperat
       if (rs && abortOnReasoning && !text) { thinkIgnored = true; ac.abort(); return; } // thinking was switched off but the template reasons anyway
       if (c || rs) {
         chunks++;
+        if (c) cChunks++;
         if (rs) rChunks++;
         tLast = Date.now();
         if (progress) progress.at = tLast; // streamed-token clock: catches a frozen shard even with --no-slots
@@ -433,6 +437,8 @@ async function lmChatStream(base, config, { model, messages, maxTokens, temperat
     try {
       for await (const part of r.body) {
         pending += dec.decode(part, { stream: true });
+        if (pending.length > MAX_SSE_LINE) throw Object.assign(Error(`${label} sent an oversized stream event; refusing the job (escrow stays Funded: refund after the deadline)`), { code: "sse_limit" });
+        if (text.length + reasoning.length > MAX_SSE_TEXT) throw Object.assign(Error(`${label} streamed more text than any job can return; refusing the job (escrow stays Funded: refund after the deadline)`), { code: "sse_limit" });
         let i;
         while ((i = pending.indexOf("\n")) >= 0) {
           eat(pending.slice(0, i).replace(/\r$/, ""));
@@ -442,11 +448,18 @@ async function lmChatStream(base, config, { model, messages, maxTokens, temperat
       if (pending) eat(pending);
     } catch (e) {
       if (thinkIgnored) throw Object.assign(Error("thinking switch ignored by the model's template"), { code: "think_ignored" });
+      if (e && e.code === "sse_limit") throw e; // never turn an oversized stream into a committed partial answer
       if (!(soft && !(signal && signal.aborted))) throw lost(e);
     }
     if (thinkIgnored) throw Object.assign(Error("thinking switch ignored by the model's template"), { code: "think_ignored" });
     const partial = soft && !finish;
-    const rawUsage = (partial || !usage) ? { prompt_tokens: Number(promptTokensHint) || 0, completion_tokens: chunks, total_tokens: (Number(promptTokensHint) || 0) + chunks, estimated: true } : usage;
+    // Partial answer: the >= 25% check must count ANSWER tokens only. Reasoning deltas are streamed too, so counting every
+    // chunk let a few characters of answer after a long reasoning phase pass as a substantial partial answer.
+    // If the backend did report usage and nothing was reasoning, trust the smaller of the two counts.
+    const reported = usage && Number(usage.completion_tokens) > 0 ? Number(usage.completion_tokens) : null;
+    const partialTokens = reported != null && rChunks === 0 ? Math.min(reported, cChunks) : cChunks;
+    const estTokens = partial ? partialTokens : chunks;
+    const rawUsage = (partial || !usage) ? { prompt_tokens: Number(promptTokensHint) || 0, completion_tokens: estTokens, total_tokens: (Number(promptTokensHint) || 0) + estTokens, estimated: true } : usage;
     // what this run showed, for the admission estimate of the next job
     const tg = timings && timings.predicted_per_second ? timings.predicted_per_second : chunks > 3 && tLast > tFirst ? (chunks - 1) / ((tLast - tFirst) / 1000) : 0;
     const pp = timings && timings.prompt_per_second && timings.prompt_n > 64 ? timings.prompt_per_second : !timings && tFirst && promptTokensHint > 512 ? promptTokensHint / ((tFirst - t0) / 1000) : 0;

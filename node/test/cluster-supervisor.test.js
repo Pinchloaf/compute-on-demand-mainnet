@@ -266,3 +266,87 @@ test("setup-cluster helper & easy wizard Link another PC: writes cluster.json + 
   saveClusterSetup(L, { enabled: false });
   assert.equal(getClusterSetup(L).enabled, false);
 });
+
+// ---------------------------------------------------------------- security audit regressions (cluster provider)
+test("audit: supervisor front binds loopback only; rpc ports, whitespace and extraArgs overrides are refused", () => {
+  for (const host of ["192.168.1.5", "10.0.0.2", "100.118.105.53", "evil.com", "0.0.0.0", "::", "127.0.0.999", "127.1"]) {
+    assert.throws(() => buildArgs({ ...base, host }), /loopback|all interfaces/, "front host " + host);
+  }
+  for (const host of ["127.0.0.1", "127.0.0.2", "localhost", "::1"]) assert.doesNotThrow(() => buildArgs({ ...base, host }), "front host " + host);
+  for (const rpc of [["192.168.1.5:0"], ["192.168.1.5:80"], ["192.168.1.5:1023"], ["192.168.1.5:65536"], ["192.168.1.5:99999999"], [" 192.168.1.5:50052"], ["192.168.1.5:50052 "], ["192.168.1.5:50052\n"], ["192.168.1.5:50052,8.8.8.8:50052"], ["192.168.1.5:50052 --rpc 8.8.8.8:1"], ["169.254.169.254:50052"], ["::ffff:192.168.1.5:50052"], ["0177.0.0.1:50052"]]) {
+    assert.throws(() => buildArgs({ ...base, rpc }), /cluster config/, "rpc " + JSON.stringify(rpc));
+  }
+  for (const extraArgs of [["--host", "0.0.0.0"], ["--host=0.0.0.0"], ["--rpc", "8.8.8.8:50052"], ["--port", "80"], ["-m", "/other.gguf"], ["--model", "x"]]) {
+    assert.throws(() => buildArgs({ ...base, extraArgs }), /extraArgs/, "extraArgs " + extraArgs.join(" "));
+    assert.throws(() => buildArgs({ ...base, quiet: false, extraArgs }), /extraArgs/, "loud extraArgs " + extraArgs.join(" "));
+  }
+  assert.ok(buildArgs({ ...base, extraArgs: ["--flash-attn", "on"] }).includes("--flash-attn"));
+});
+
+test("audit: tricky worker address spellings are refused by isAllowedWorkerHost / parseWorkerAddress", async () => {
+  const CL = (await import("node:module")).createRequire(import.meta.url)("../../worker/lib/cluster.cjs");
+  for (const bad of ["0177.0.0.1", "2130706433", "0x7f.0.0.1", "::ffff:8.8.8.8", "::ffff:192.168.1.1", "192.168.001.1", "192.168.1.1.", "169.254.169.254", "127.1", "10.0.0.1%eth0", "fe80::1", "fd00::1"]) {
+    assert.equal(CL.isAllowedWorkerHost(bad), false, "should reject " + bad);
+  }
+  for (const bad of ["192.168.1.1:0", "192.168.1.1:65536", "192.168.1.1:-1", "192.168.1.1:+50052", "192.168.1.1: 50052", "192.168.1.1:5e4", "192.168.1.1:50052,8.8.8.8:1"]) {
+    assert.throws(() => CL.parseWorkerAddress(bad), /rpc worker/, "should reject " + bad);
+  }
+});
+
+test("audit: start-rpc-worker.sh refuses bad ports and flag-looking port/thread values", { skip: process.platform === "win32" }, () => {
+  const script = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../scripts/cluster/start-rpc-worker.sh");
+  for (const p of ["0", "80", "1023", "65536", "-1", "50052 -H 0.0.0.0", "abc", "050052"]) {
+    const r = spawnSync("bash", [script], { env: { ...process.env, RPC_BIN: "/bin/echo", RPC_HOST: "192.168.1.5", RPC_PORT: p }, encoding: "utf8" });
+    assert.equal(r.status, 2, "should reject port " + JSON.stringify(p));
+    assert.ok(!/-H 0\.0\.0\.0/.test(r.stdout), "never runs rpc-server with an injected bind");
+  }
+  const t = spawnSync("bash", [script], { env: { ...process.env, RPC_BIN: "/bin/echo", RPC_HOST: "192.168.1.5", THREADS: "4 -H 0.0.0.0" }, encoding: "utf8" });
+  assert.equal(t.status, 2);
+  for (const h of ["192.168.1.5\n", "192.168.1.5\n0.0.0.0", "192.168.1.5 "]) {
+    const r = spawnSync("bash", [script], { env: { ...process.env, RPC_BIN: "/bin/echo", RPC_HOST: h }, encoding: "utf8" });
+    assert.notEqual(r.status, 0, "should reject host " + JSON.stringify(h));
+  }
+  const ok = spawnSync("bash", [script], { env: { ...process.env, RPC_BIN: "/bin/echo", RPC_HOST: "100.118.105.53", RPC_PORT: "50052" }, encoding: "utf8" });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /-H 100\.118\.105\.53 -p 50052/);
+});
+
+test("audit: start-rpc-worker.ps1 anchors the host regex so a trailing newline cannot slip through", () => {
+  const ps = fs.readFileSync(path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../scripts/cluster/start-rpc-worker.ps1"), "utf8");
+  assert.match(ps, /-cnotmatch '\\A\(0\|\[1-9\]\\d\{0,2\}\)/);
+  assert.match(ps, /\$RpcPort -lt 1024 -or \$RpcPort -gt 65535/);
+});
+
+test("audit: wizard cluster API needs the token and same Origin; saved files are owner-only; tampered cluster.json cannot inject commands", async () => {
+  const { createWizard } = await import("../src/easy/wizard.js");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cod-claudit-"));
+  const L = layout({ COD_EASY_HOME: dir });
+  const w = createWizard({ deps: { layout: L } });
+  await w.listen();
+  const origin = `http://127.0.0.1:${w.port}`;
+  const post = (headers, body) => fetch(origin + "/api/cluster", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) }).then((r) => r.status);
+  try {
+    assert.equal(await post({ origin }, { workers: "192.168.1.5" }), 403, "no token");
+    assert.equal(await post({ "x-cod-token": w.token }, { workers: "192.168.1.5" }), 403, "no origin");
+    assert.equal(await post({ "x-cod-token": w.token, origin: "http://evil.example" }, { workers: "192.168.1.5" }), 403, "cross-site origin");
+    assert.equal((await fetch(origin + "/api/cluster", { headers: { "x-cod-token": "bad" } })).status, 403);
+    assert.equal(await post({ "x-cod-token": w.token, origin }, { workers: "192.168.1.5", model: "m.gguf", llamaServer: "llama-server", statusFile: "/tmp/evil", outPath: "/tmp/evil2" }), 200);
+    assert.ok(!fs.existsSync("/tmp/evil") && !fs.existsSync("/tmp/evil2"), "request cannot choose where files are written");
+    const cf = path.join(L.seller, "cluster.json");
+    assert.ok(fs.existsSync(cf));
+    if (process.platform !== "win32") {
+      assert.equal(fs.statSync(cf).mode & 0o077, 0, "cluster.json owner-only");
+      assert.equal(fs.statSync(path.join(L.sellerWorker, "config.json")).mode & 0o077, 0, "worker config.json owner-only");
+    }
+    assert.equal(JSON.parse(fs.readFileSync(cf, "utf8")).statusFile, path.join(L.seller, "cluster-status.json"));
+    const bad = await fetch(origin + "/api/cluster", { method: "POST", headers: { "content-type": "application/json", "x-cod-token": w.token, origin }, body: JSON.stringify({ workers: "192.168.1.5\"; calc; \"" }) });
+    assert.equal(bad.status, 400);
+    // hand-tampered cluster.json: the generated worker commands drop entries that are not plain allowed addresses
+    fs.writeFileSync(cf, JSON.stringify({ rpc: ['192.168.1.5"; calc; "', "192.168.1.6:50052"], port: 8082 }));
+    const got = getClusterSetup(L);
+    assert.deepEqual(got.workers, ["192.168.1.6:50052"]);
+    assert.ok(!JSON.stringify(got.workerCommands).includes("calc"));
+  } finally {
+    await w.close();
+  }
+});

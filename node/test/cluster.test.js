@@ -690,3 +690,83 @@ test("cluster streaming preserves cache_prompt:false, publicUsage (no cached_tok
     srv.close();
   }
 });
+
+// ---------------------------------------------------------------- security audit regressions (cluster provider)
+test("audit: cluster health reasons sent to buyers never carry worker IPs, model paths or hostnames", async () => {
+  CL.reset();
+  const srv = http.createServer((req, res) => {
+    if (req.url === "/health") return res.end("{}");
+    if (req.url === "/slots") { res.statusCode = 404; return res.end(); }
+    if (req.url === "/v1/chat/completions") { res.statusCode = 500; return res.end(JSON.stringify({ error: { message: "failed to connect to RPC server 192.168.137.248:50052 / 100.118.105.53:50052 model C:\\models\\secret.gguf /home/ailin/models/secret.gguf z640.local" } })); }
+    res.statusCode = 404; res.end();
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const config = mkConfig({ url: base, cluster: { workers: ["192.168.137.248:50052"], cacheMs: 0 } });
+    const pf = await JOBS.preflightLlm({ messages: [{ role: "user", content: "hi" }] }, { config, caps: { backends: { lmstudio: {} } } });
+    assert.equal(pf.ok, false);
+    for (const leak of ["192.168.137.248", "100.118.105.53", "secret.gguf", "ailin", "z640.local"]) assert.ok(!pf.message.includes(leak), `leaked ${leak}: ${pf.message}`);
+    assert.match(pf.message, /unhealthy/);
+    const h = await BK.clusterHealth(config);
+    assert.ok(!/192\.168\.137\.248|secret\.gguf/.test(String(h.reason)), h.reason);
+  } finally { srv.closeAllConnections?.(); srv.close(); }
+  for (const t of ["front /health HTTP 503", "decoding made no progress for 20 s (a shard is frozen or unreachable)"]) assert.equal(CL.redactClusterDetail(t), t);
+});
+
+test("audit: a cluster label containing an address or path is cleaned before it reaches offers", () => {
+  const backends = { lmstudio: { ok: true, models: ["cluster-model"], cluster: { nodes: 2, label: CL.clusterConfig({ cluster: { label: "Home 192.168.1.5 and 100.118.105.53" } }).label } } };
+  const cat = modelCatalog(backends, {});
+  assert.ok(!/192\.168\.1\.5|100\.118\.105\.53/.test(JSON.stringify(cat)), JSON.stringify(cat));
+  const cleaned = cleanOffer({ kind: "offer", peerId: "p", wallet: "0x1", ts: 1, models: { llm: [{ id: "m", cluster: { nodes: 2, label: "Lab 10.0.0.7 /srv/models/x.gguf box.ts.net" } }] } });
+  assert.ok(!/10\.0\.0\.7|\/srv\/models|box\.ts\.net/.test(cleaned.models.llm[0].cluster.label), cleaned.models.llm[0].cluster.label);
+  assert.equal(CL.publicClusterLabel("PC + Z640"), "PC + Z640");
+});
+
+function auditStreamFront(gen) {
+  const srv = http.createServer((req, res) => {
+    if (req.url === "/health") return res.end("{}");
+    if (req.url !== "/v1/chat/completions") { res.statusCode = 404; return res.end(); }
+    req.resume();
+    req.on("end", () => { res.setHeader("content-type", "text/event-stream"); gen(res); });
+  });
+  return new Promise((r) => srv.listen(0, "127.0.0.1", () => r({ base: `http://127.0.0.1:${srv.address().port}`, close: () => { srv.closeAllConnections?.(); srv.close(); } })));
+}
+const auditRun = (f, maxTokens, limit) => JOBS.runJob({ tool: "llm_chat", timeLimitSec: limit, args: { messages: [{ role: "user", content: "hi" }], max_tokens: maxTokens } }, { config: mkConfig({ url: f.base, cluster: { enabled: true, workers: ["10.0.0.2:50052"] } }), policy: { allowedJobTypes: ["llm_chat"] }, caps: { backends: { lmstudio: { models: ["m"], server: "llama.cpp" } } } });
+
+test("audit: reasoning deltas do not count toward the 25% partial-answer threshold", async () => {
+  CL.reset();
+  const f = await auditStreamFront((res) => {
+    let n = 0;
+    const t = setInterval(() => { n++; res.write("data: " + JSON.stringify({ choices: [{ delta: n <= 28 ? { reasoning_content: "r" } : { content: "x" } }] }) + "\n\n"); }, 30);
+    res.on("close", () => clearInterval(t));
+  });
+  try {
+    await assert.rejects(auditRun(f, 60, 4), /time limit reached after \d+ of the 60 requested tokens.*refusing to commit less than 15/s);
+  } finally { f.close(); }
+});
+
+test("audit: a substantial partial answer with no reasoning is still committed", async () => {
+  CL.reset();
+  const f = await auditStreamFront((res) => {
+    const t = setInterval(() => res.write("data: " + JSON.stringify({ choices: [{ delta: { content: "word " } }] }) + "\n\n"), 30);
+    res.on("close", () => clearInterval(t));
+  });
+  try {
+    const r = await auditRun(f, 40, 4);
+    assert.equal(r.truncated, true);
+    assert.ok(r.usage.completion_tokens >= 10, "usage " + r.usage.completion_tokens);
+  } finally { f.close(); }
+});
+
+test("audit: an SSE stream without newlines is bounded and never committed", async () => {
+  CL.reset();
+  const f = await auditStreamFront((res) => {
+    const chunk = "x".repeat(1 << 20);
+    const t = setInterval(() => { if (!res.destroyed) res.write(chunk); }, 1);
+    res.on("close", () => clearInterval(t));
+  });
+  try {
+    await assert.rejects(auditRun(f, 60, 6), /oversized stream event/);
+  } finally { f.close(); }
+});

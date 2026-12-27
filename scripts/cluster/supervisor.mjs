@@ -26,17 +26,25 @@ const RESERVED = new Set([1235, 8081, 8787, 4001, 4120, 4121]); // LM Studio, co
 export function buildArgs(c) {
   const need = (cond, msg) => { if (!cond) throw new Error("cluster config: " + msg); };
   need(c && c.llamaServer && c.model, "llamaServer and model are required");
-  const host = c.host || "127.0.0.1";
-  need(host !== "0.0.0.0" && host !== "::", "refusing to bind the front to all interfaces (/slots and /props are unauthenticated); use 127.0.0.1");
+  const host = String(c.host || "127.0.0.1").trim();
+  // The front's API is unauthenticated unless an API key is set: it must only ever listen on loopback, not on a LAN,
+  // Tailscale or public address (anyone who can reach it could use the model for free and read /props).
+  const loop = /^(127)\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$/.exec(host);
+  const loopOk = host === "localhost" || host === "::1" || host === "[::1]" || (!!loop && loop.slice(1).every((o) => Number(o) <= 255));
+  need(loopOk, `refusing to bind the front to "${host}": the llama-server front may only listen on loopback (127.0.0.1, ::1 or localhost)`);
   const port = Number(c.port || 8082);
   need(Number.isInteger(port) && port > 1023 && port < 65536, "bad port");
   need(!RESERVED.has(port), `port ${port} is reserved (LM Studio / cod-llama / trading bot / COD)`);
   const rpc = c.rpc || [];
   need(Array.isArray(rpc) && rpc.length > 0, "rpc must list at least one worker host:port");
+  const rpcNorm = [];
   for (const w of rpc) {
-    const m = /^(.+):(\d+)$/.exec(String(w));
-    need(m, `bad rpc worker "${w}" (host:port)`);
-    need(m[1] !== "0.0.0.0" && CL.isAllowedWorkerHost(m[1]), `rpc worker host "${m[1]}" must be a private LAN IP (10.x, 172.16-31.x, 192.168.x) or Tailscale IP (100.64.x-100.127.x): rpc-server is unauthenticated and must never be reachable from the internet`);
+    // same strict parser as the setup wizard: host must be a private LAN / Tailscale / loopback IP, port 1024-65535,
+    // no whitespace, commas or flags (the value is handed to llama-server as one --rpc argument)
+    let n;
+    try { n = CL.parseWorkerAddress(w); } catch (e) { need(false, `${e.message}: rpc-server is unauthenticated and must never be reachable from the internet`); }
+    need(!/[\s,]/.test(String(w)), `bad rpc worker "${w}" (whitespace or comma)`);
+    rpcNorm.push(n);
   }
   const ts = c.tensorSplit || {};
   const rw = ts.rpc || rpc.map(() => 1), gw = ts.gpus || [];
@@ -44,7 +52,12 @@ export function buildArgs(c) {
   need(gw.length > 0 || rpc.length > 0, "tensorSplit.gpus needs the local GPU weights");
   need([...rw, ...gw].every((x) => Number(x) >= 0) && [...rw, ...gw].some((x) => Number(x) > 0), "tensor split weights must be >= 0 and not all zero");
   const split = [...rw, ...gw].join(",");
-  const split_flags = ["--alias", c.alias || "cluster-model", "--rpc", rpc.join(","), "-ts", split, "-fit", "off", ...(c.extraArgs || []).map(String)];
+  const extra = (c.extraArgs || []).map(String);
+  // extraArgs are appended AFTER the checked --host/--rpc, and llama.cpp keeps the last occurrence: refuse anything that
+  // could re-bind the front, point it at other RPC servers, or swap the model.
+  const NET_FLAGS = /^(--host|--rpc|-rpc|--port|--model|-m|--model-url|-mu|--docker-repo|-dr|--hf-repo|-hf|-hfr|--hf-file|-hff|--listen)(=|$)/;
+  for (const a of extra) need(!NET_FLAGS.test(a), `extraArgs may not contain ${a}: it could override the checked host, port, model or rpc workers`);
+  const split_flags = ["--alias", c.alias || "cluster-model", "--rpc", rpcNorm.join(","), "-ts", split, "-fit", "off", ...extra];
   // Hardened by default (docs/privacy.md): worker/lib/privacy.cjs llamaServerArgs adds --log-disable --no-slots --no-cache-prompt
   // --cache-ram 0 --no-webui and refuses extraArgs that bring logging / persistence back. The API key is NOT an argument (ps shows
   // argv): supervise() hands it over as LLAMA_API_KEY. quiet:false restores the old verbose front for debugging, never for private jobs.
@@ -80,14 +93,14 @@ function killTree(pid) {
 
 export async function supervise(c, log = console.log) {
   const args = buildArgs(c);
-  const host = c.host || "127.0.0.1", port = Number(c.port || 8082);
-  const base = `http://${host}:${port}`;
+  const host = String(c.host || "127.0.0.1").trim(), port = Number(c.port || 8082);
+  const base = `http://${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}:${port}`;
   const status = { state: "init", pid: null, restarts: 0, reason: null, since: new Date().toISOString(), workers: c.rpc, port };
   const write = (state, reason, quiet = false) => {
     const norm = (r) => (r == null ? null : String(r).replace(/\d+ (s|ms)\b/g, "N $1")); // an elapsing counter in the text is not a new state
     const same = status.state === state && norm(status.reason) === norm(reason);
     Object.assign(status, { state, reason: reason ?? null, ...(same ? {} : { since: new Date().toISOString() }) });
-    if (c.statusFile) try { fs.mkdirSync(path.dirname(c.statusFile), { recursive: true }); fs.writeFileSync(c.statusFile, JSON.stringify(status, null, 1)); } catch { /* ignore */ }
+    if (c.statusFile) try { fs.mkdirSync(path.dirname(c.statusFile), { recursive: true }); fs.writeFileSync(c.statusFile, JSON.stringify(status, null, 1), { mode: 0o600 }); } catch { /* ignore */ }
     if (!same && !quiet) log(`[cluster] ${state}${reason ? ": " + reason : ""}`);
   };
   let stopping = false, child = null, unbindChild = null, backoff = 2000;
