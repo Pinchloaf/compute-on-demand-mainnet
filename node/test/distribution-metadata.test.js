@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
 const json = (p) => JSON.parse(read(p));
-const MCP_NAME = "io.github.pinchloaf/compute-on-demand";
+const MCP_NAME = "io.github.Pinchloaf/compute-on-demand";
 
 test("package.json: npm package for the easy MCP server", () => {
   const p = json("package.json");
