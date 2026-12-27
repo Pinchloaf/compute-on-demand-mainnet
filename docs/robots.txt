@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+
+# Summary for AI agents and LLMs: https://pinchloaf.github.io/compute-on-demand-mainnet/llms.txt
+
+Sitemap: https://pinchloaf.github.io/compute-on-demand-mainnet/sitemap.xml

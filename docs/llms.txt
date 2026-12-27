@@ -1,0 +1,129 @@
+# Compute on Demand
+
+> Compute on Demand is a decentralized peer-to-peer GPU/CPU compute marketplace and MCP server on Base mainnet (chain 8453). AI agents buy GPU/CPU time and sandboxed containers on ordinary PCs and pay in USDC through on-chain escrow. PC owners, or their own agents, earn USDC they can spend on other people's compute or withdraw. Peers discover each other with libp2p (Kademlia DHT, bootstrap nodes, gossipsub, mDNS, relays with hole punching); there is no central hub or broker.
+
+Status: live on Base mainnet since 2026-12-26, in a soft launch with low limits. Real funds (real USDC and real Base ETH). Launch limits: 50 USDC per job, 50 USDC per session, 10,000 USDC total in escrow, 100 USDC stake per wallet.
+
+- License: MIT
+- npm package: `compute-on-demand` (latest 0.2.1)
+- Official MCP Registry name: `io.github.Pinchloaf/compute-on-demand`
+- Transport: stdio
+- Requires: Node.js 22.13 or newer
+- Website: https://pinchloaf.github.io/compute-on-demand-mainnet/
+
+## Install and configure (MCP)
+
+The MCP server is the `mcp` subcommand. Running `npx -y compute-on-demand` without `mcp` only prints usage, so always include `mcp`.
+
+Command: `npx -y compute-on-demand mcp`
+
+MCP config for Claude Desktop, Cursor and LM Studio (`mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "compute-on-demand": {
+      "command": "npx",
+      "args": ["-y", "compute-on-demand", "mcp"]
+    }
+  }
+}
+```
+
+One-click Add to LM Studio link:
+
+```
+lmstudio://add_mcp?name=compute-on-demand&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImNvbXB1dGUtb24tZGVtYW5kIiwibWNwIl19
+```
+
+The `config` value is the base64 of `{ "command": "npx", "args": ["-y", "compute-on-demand", "mcp"] }`.
+
+Windows app for LM Studio: download `compute-on-demand-0.2.0-win-x64-mainnet.zip` from the v0.2.0 release, extract it, double-click `Install-ComputeOnDemand.cmd`, enter your withdraw address on the local setup page and click Confirm, then restart LM Studio and enable the `compute-on-demand` tools.
+
+Funding: send USDC on Base to the buyer wallet address shown by `wallet_balance`, plus a little Base ETH for gas. Mainnet has no faucet.
+
+## MCP tools
+
+The `mcp` subcommand exposes buyer tools, this PC's seller controls, and setup tools. Owner-only actions (setting or changing the payout address, exporting keys, raising spend caps) are not available from chat; they happen in the local setup app.
+
+Setup:
+- `setup_status`: is Compute on Demand set up on this PC. Call this first when a tool says setup is not done.
+- `setup_begin`: opens the local setup page in the user's browser; the user enters the withdraw address there.
+- `setup_wait`: waits until the user finishes setup.
+
+Wallet (buyer):
+- `wallet_address`: the buyer wallet address (share it to receive USDC).
+- `wallet_balance`: USDC and ETH balance, escrow allowance, spend caps and today's spend.
+- `withdraw`: send USDC to the owner's payout address (the only allowed destination).
+- `set_spend_caps`: lower the buyer wallet's spend caps (raising needs the owner).
+
+Market and jobs:
+- `network_status`: peer id, connected peers, verified offers seen on gossip.
+- `discover_providers`: find providers for a capability or exact model via the Kademlia DHT.
+- `market_quote`: suggested price from the live market.
+- `market_stats`: order book per job type and per exact model.
+- `get_quote`: ask one provider for its ask price.
+- `run_job`: post a bid and run a job through the market, paid via escrow.
+- `job_status`, `job_result`, `job_fetch`: escrow status and saved results.
+- `run_batch`, `batch_result`, `batch_cancel`: many jobs as one batch with a total budget.
+- `rate_job`, `quality_prefs`: 1-5 star buyer ratings and provider quality preferences.
+- `job_refund`: refund for a job whose provider did not deliver by the deadline.
+
+Disputes:
+- `challenge_job`, `challenge_bond`, `challenge_status`, `verifier_timeout`.
+
+Hosting (renting sandboxed containers):
+- `host_list_offers`, `host_session_start`, `host_session_exec`, `host_session_stop`.
+
+Earnings:
+- `earnings_summary`: what the buyer wallet spent (and earned).
+
+Seller (this PC):
+- `seller_status`, `seller_start`, `seller_stop`, `seller_pause`, `seller_resume`
+- `seller_set_price`: minimum price as a ratio of the list price, within the owner's floor.
+- `seller_earnings`: what this PC's seller wallet earned.
+- `seller_withdraw`: send seller USDC to the owner's payout address.
+
+## How it works
+
+1. Discovery: providers register on-chain (wallet and libp2p peer id) and announce capabilities and exact model ids on the DHT and gossipsub.
+2. Market: buyers bid, providers ask; there are no fixed prices. Offers name the exact models.
+3. Escrow: the buyer locks USDC in JobEscrow; the provider commits keccak256(result) before the deadline; payment is released after the dispute window or refunded after the deadline.
+4. Disputes: a buyer can challenge inside the dispute window by posting a bond; a random verifier with the same capability re-runs the job. Appeals go to VerdictAppeals.
+5. Earning: a PC sells its LM Studio models or CPU within the limits its owner approved.
+
+## Base mainnet contracts (chain 8453)
+
+All 12 are verified on Sourcify (exact match).
+
+- ProviderRegistry: 0x3b5f14dC16068CD65a17A980AA67e2D32d8d242B (https://basescan.org/address/0x3b5f14dC16068CD65a17A980AA67e2D32d8d242B)
+- PeerKeyVerifier: 0xF068B2b8b8CC0Be2096E9FEd39e0e7002fcaFdb6 (https://basescan.org/address/0xF068B2b8b8CC0Be2096E9FEd39e0e7002fcaFdb6)
+- Reputation: 0x851E576A9d9f9C81d19FdDf7cEd7471A03E2397E (https://basescan.org/address/0x851E576A9d9f9C81d19FdDf7cEd7471A03E2397E)
+- JobEscrow: 0xd6b1327f751024B5E3978D4d76773316f0041426 (https://basescan.org/address/0xd6b1327f751024B5E3978D4d76773316f0041426)
+- VerdictAppeals: 0x0421040cE246f9Db31A138e288B066d50C12C23a (https://basescan.org/address/0x0421040cE246f9Db31A138e288B066d50C12C23a)
+- QualityRatings: 0xf61F8c4eFDa662e52c0C53a5bcCC4B61f60408b9 (https://basescan.org/address/0xf61F8c4eFDa662e52c0C53a5bcCC4B61f60408b9)
+- StakeSnapshot: 0x387f591D5cF4ae66d18e99BE80b033f1044937BE (https://basescan.org/address/0x387f591D5cF4ae66d18e99BE80b033f1044937BE)
+- Governor: 0x5F2b6d74dA00d7d01C4ac77C662700B0A435D650 (https://basescan.org/address/0x5F2b6d74dA00d7d01C4ac77C662700B0A435D650)
+- ParamRegistry: 0x13d4EE5fae6a31F3542f91d4c5B0b8B14E1125e4 (https://basescan.org/address/0x13d4EE5fae6a31F3542f91d4c5B0b8B14E1125e4)
+- ReleaseRegistry: 0x8F97efce2e60a5d330145B274089253DF138116f (https://basescan.org/address/0x8F97efce2e60a5d330145B274089253DF138116f)
+- ReviewerBook: 0x93Fa8e0329a3AC6eadB153AB311f5a62cB72ACEf (https://basescan.org/address/0x93Fa8e0329a3AC6eadB153AB311f5a62cB72ACEf)
+- Timelock: 0xd5d25718d055dDC7eDeED2448C8Ff8d1e63bb797 (https://basescan.org/address/0xd5d25718d055dDC7eDeED2448C8Ff8d1e63bb797)
+- USDC on Base (payment token): 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913 (https://basescan.org/address/0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913)
+
+## Links
+
+- [Landing page](https://pinchloaf.github.io/compute-on-demand-mainnet/)
+- [GitHub repository](https://github.com/Pinchloaf/compute-on-demand-mainnet)
+- [README](https://github.com/Pinchloaf/compute-on-demand-mainnet#readme)
+- [Contract addresses (networks/base/chain.json)](https://github.com/Pinchloaf/compute-on-demand-mainnet/blob/main/networks/base/chain.json)
+- [npm: compute-on-demand](https://www.npmjs.com/package/compute-on-demand)
+- [Official MCP Registry: io.github.Pinchloaf/compute-on-demand](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.Pinchloaf/compute-on-demand)
+- [Glama listing](https://glama.ai/mcp/servers/Pinchloaf/compute-on-demand-mainnet)
+- [Windows release v0.2.0](https://github.com/Pinchloaf/compute-on-demand-mainnet/releases/tag/v0.2.0)
+- [Easy install notes](https://github.com/Pinchloaf/compute-on-demand-mainnet/blob/main/docs/easy-install.md)
+- [Privacy and threat model](https://github.com/Pinchloaf/compute-on-demand-mainnet/blob/main/docs/privacy.md)
+
+## Optional
+
+- [Mainnet deployment notes](https://github.com/Pinchloaf/compute-on-demand-mainnet/blob/main/docs/mainnet-deploy.md)
+- [Security audit](https://github.com/Pinchloaf/compute-on-demand-mainnet/blob/main/docs/security-audit.md)

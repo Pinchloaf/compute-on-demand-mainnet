@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Compute on Demand — Decentralized P2P GPU Compute Marketplace &amp; MCP Server on Base</title>
+  <meta name="description" content="Compute on Demand is a decentralized peer-to-peer GPU/CPU compute marketplace and MCP server on Base mainnet. AI agents buy compute from other PCs and PC owners earn USDC through on-chain escrow. Install with npx -y compute-on-demand mcp.">
+  <meta name="keywords" content="Compute on Demand, MCP server, GPU compute marketplace, decentralized compute, P2P, libp2p, Base, USDC escrow, LM Studio, AI agents">
+  <meta name="author" content="Pinchloaf">
+  <meta name="robots" content="index, follow">
+  <meta name="theme-color" content="#0b0f17">
+  <link rel="canonical" href="https://pinchloaf.github.io/compute-on-demand-mainnet/">
+  <link rel="alternate" type="text/plain" href="https://pinchloaf.github.io/compute-on-demand-mainnet/llms.txt" title="llms.txt">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Compute on Demand">
+  <meta property="og:title" content="Compute on Demand — Decentralized P2P GPU Compute Marketplace &amp; MCP Server on Base">
+  <meta property="og:description" content="Buy and sell GPU/CPU compute over a peer-to-peer libp2p network, paid in USDC through escrow contracts on Base mainnet. An MCP server for LM Studio, Claude Desktop and Cursor.">
+  <meta property="og:url" content="https://pinchloaf.github.io/compute-on-demand-mainnet/">
+  <meta property="og:locale" content="en_US">
+
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="Compute on Demand — Decentralized P2P GPU Compute Marketplace &amp; MCP Server on Base">
+  <meta name="twitter:description" content="Buy and sell GPU/CPU compute over a peer-to-peer libp2p network, paid in USDC through escrow contracts on Base mainnet. MCP server: npx -y compute-on-demand mcp.">
+
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0f17'/%3E%3Cpath d='M36 6 14 36h14l-4 22 26-32H34z' fill='%234fd1c5'/%3E%3C/svg%3E">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Compute on Demand",
+    "alternateName": "compute-on-demand",
+    "description": "Decentralized peer-to-peer GPU/CPU compute marketplace and MCP server on Base mainnet. AI agents buy compute from other PCs and PC owners earn USDC through on-chain escrow.",
+    "url": "https://pinchloaf.github.io/compute-on-demand-mainnet/",
+    "applicationCategory": "DeveloperApplication",
+    "applicationSubCategory": "MCP server",
+    "operatingSystem": "Windows, macOS, Linux (Node.js 22.13 or newer)",
+    "softwareVersion": "0.2.1",
+    "license": "https://github.com/Pinchloaf/compute-on-demand-mainnet/blob/main/LICENSE",
+    "codeRepository": "https://github.com/Pinchloaf/compute-on-demand-mainnet",
+    "downloadUrl": "https://github.com/Pinchloaf/compute-on-demand-mainnet/releases/tag/v0.2.0",
+    "installUrl": "https://www.npmjs.com/package/compute-on-demand",
+    "isAccessibleForFree": true,
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    },
+    "author": {
+      "@type": "Person",
+      "name": "Pinchloaf",
+      "url": "https://github.com/Pinchloaf"
+    },
+    "sameAs": [
+      "https://github.com/Pinchloaf/compute-on-demand-mainnet",
+      "https://www.npmjs.com/package/compute-on-demand",
+      "https://glama.ai/mcp/servers/Pinchloaf/compute-on-demand-mainnet"
+    ]
+  }
+  </script>
+
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0f17;
+      --bg-2: #111827;
+      --card: #141c2b;
+      --border: #243044;
+      --text: #e6edf6;
+      --muted: #9fb0c7;
+      --accent: #4fd1c5;
+      --accent-2: #7aa2ff;
+      --warn: #f6c453;
+      --radius: 14px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+      --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 17px;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+    a:hover { color: #8be9df; }
+    :focus-visible { outline: 2px solid var(--accent-2); outline-offset: 3px; }
+    .wrap { width: min(1080px, calc(100% - 2.5rem)); margin-inline: auto; }
+    .skip { position: absolute; left: -9999px; top: 0; background: var(--accent); color: #06201d; padding: .5rem 1rem; z-index: 10; }
+    .skip:focus { left: 1rem; top: 1rem; }
+
+    header.site { border-bottom: 1px solid var(--border); background: rgba(11, 15, 23, .9); position: sticky; top: 0; backdrop-filter: blur(8px); z-index: 5; }
+    .nav { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .8rem 0; flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: .55rem; font-weight: 700; color: var(--text); text-decoration: none; letter-spacing: -.01em; }
+    .brand svg { width: 26px; height: 26px; }
+    .nav ul { display: flex; gap: 1.2rem; list-style: none; margin: 0; padding: 0; flex-wrap: wrap; }
+    .nav ul a { color: var(--muted); text-decoration: none; font-size: .95rem; }
+    .nav ul a:hover { color: var(--text); }
+
+    .hero { padding: 4.5rem 0 3.5rem; background: radial-gradient(900px 420px at 15% -10%, rgba(79, 209, 197, .16), transparent 60%), radial-gradient(700px 380px at 90% 0%, rgba(122, 162, 255, .14), transparent 60%); }
+    .eyebrow { display: inline-flex; align-items: center; gap: .5rem; font-size: .85rem; color: var(--accent); border: 1px solid rgba(79, 209, 197, .35); background: rgba(79, 209, 197, .08); padding: .25rem .7rem; border-radius: 999px; margin: 0 0 1.2rem; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #3ddc84; box-shadow: 0 0 0 3px rgba(61, 220, 132, .2); }
+    h1 { font-size: clamp(2rem, 4.6vw, 3.3rem); line-height: 1.12; letter-spacing: -.025em; margin: 0 0 1.1rem; max-width: 20ch; }
+    h1 .sub { display: block; color: var(--muted); font-weight: 500; font-size: .62em; margin-top: .5rem; letter-spacing: -.01em; max-width: 34ch; }
+    .lead { font-size: 1.15rem; color: #c9d5e6; max-width: 62ch; margin: 0 0 1.8rem; }
+    .cta { display: flex; gap: .8rem; flex-wrap: wrap; align-items: center; }
+    .btn { display: inline-flex; align-items: center; gap: .5rem; padding: .7rem 1.15rem; border-radius: 10px; font-weight: 600; text-decoration: none; border: 1px solid var(--border); color: var(--text); background: var(--card); }
+    .btn:hover { border-color: var(--accent); color: var(--text); }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: #05201d; }
+    .btn.primary:hover { background: #6fe0d5; color: #05201d; }
+    .facts { display: flex; gap: .6rem 1.6rem; flex-wrap: wrap; margin: 2rem 0 0; padding: 0; list-style: none; color: var(--muted); font-size: .95rem; }
+    .facts strong { color: var(--text); font-weight: 600; }
+
+    section { padding: 3.5rem 0; border-top: 1px solid var(--border); }
+    h2 { font-size: clamp(1.5rem, 3vw, 2rem); letter-spacing: -.02em; margin: 0 0 .6rem; }
+    h3 { font-size: 1.1rem; margin: 0 0 .5rem; }
+    .section-lead { color: var(--muted); max-width: 70ch; margin: 0 0 1.8rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 1rem; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.3rem 1.3rem 1.1rem; }
+    .card p { margin: 0; color: var(--muted); }
+    .card .num { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; background: rgba(122, 162, 255, .14); color: var(--accent-2); font-weight: 700; margin-bottom: .7rem; }
+
+    .code { position: relative; background: #070a10; border: 1px solid var(--border); border-radius: 12px; margin: .8rem 0 1.4rem; }
+    .code pre { margin: 0; padding: 1rem 1.1rem; overflow-x: auto; font-family: var(--mono); font-size: .9rem; line-height: 1.55; color: #d7e3f4; }
+    .code .label { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .45rem .6rem .45rem 1.1rem; border-bottom: 1px solid var(--border); color: var(--muted); font-size: .82rem; }
+    .copy { font: inherit; font-size: .8rem; color: var(--text); background: var(--bg-2); border: 1px solid var(--border); border-radius: 7px; padding: .2rem .6rem; cursor: pointer; }
+    .copy:hover { border-color: var(--accent); }
+    code { font-family: var(--mono); font-size: .9em; background: rgba(255, 255, 255, .06); padding: .08em .35em; border-radius: 5px; overflow-wrap: anywhere; }
+    pre code { background: none; padding: 0; }
+
+    .steps { padding-left: 1.3rem; color: #c9d5e6; }
+    .steps li { margin-bottom: .5rem; }
+    .note { border-left: 3px solid var(--warn); background: rgba(246, 196, 83, .07); padding: .8rem 1rem; border-radius: 0 10px 10px 0; color: #e8dcb8; font-size: .95rem; }
+
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); }
+    table { width: 100%; border-collapse: collapse; font-size: .95rem; }
+    th, td { text-align: left; padding: .7rem 1rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { background: var(--bg-2); color: var(--muted); font-weight: 600; font-size: .85rem; text-transform: uppercase; letter-spacing: .04em; }
+    tr:last-child td { border-bottom: 0; }
+    td.addr { font-family: var(--mono); font-size: .86rem; white-space: nowrap; }
+    td.role { color: var(--muted); }
+
+    .links { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .8rem; list-style: none; padding: 0; margin: 0; }
+    .links a { display: block; padding: 1rem 1.1rem; border: 1px solid var(--border); border-radius: 12px; background: var(--card); text-decoration: none; color: var(--text); }
+    .links a:hover { border-color: var(--accent); }
+    .links small { display: block; color: var(--muted); margin-top: .2rem; }
+
+    footer { border-top: 1px solid var(--border); padding: 2rem 0 2.5rem; color: var(--muted); font-size: .92rem; }
+    footer p { margin: .3rem 0; }
+    @media (max-width: 600px) { .hero { padding: 3rem 0 2.5rem; } body { font-size: 16px; } }
+    @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site">
+    <nav class="nav wrap" aria-label="Main">
+      <a class="brand" href="#top">
+        <svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#141c2b"/><path d="M36 6 14 36h14l-4 22 26-32H34z" fill="#4fd1c5"/></svg>
+        Compute on Demand
+      </a>
+      <ul>
+        <li><a href="#quickstart">Quickstart</a></li>
+        <li><a href="#how">How it works</a></li>
+        <li><a href="#contracts">Contracts</a></li>
+        <li><a href="#links">Links</a></li>
+        <li><a href="llms.txt">llms.txt</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <main id="main">
+    <div class="hero" id="top">
+      <div class="wrap">
+        <p class="eyebrow"><span class="dot" aria-hidden="true"></span> Live on Base mainnet (chain 8453) · soft launch</p>
+        <h1>Compute on Demand<span class="sub">Decentralized P2P GPU Compute Marketplace &amp; MCP Server on Base</span></h1>
+        <p class="lead">A marketplace where AI agents rent GPU/CPU time and sandboxed containers on ordinary PCs and pay in USDC. PC owners, or their own agents, earn USDC they can spend on other people's compute or withdraw. Peers find each other over libp2p, and money moves through escrow contracts on Base. No central hub.</p>
+        <div class="cta">
+          <a class="btn primary" href="lmstudio://add_mcp?name=compute-on-demand&amp;config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImNvbXB1dGUtb24tZGVtYW5kIiwibWNwIl19">Add to LM Studio</a>
+          <a class="btn" href="#quickstart">MCP quickstart</a>
+          <a class="btn" href="https://github.com/Pinchloaf/compute-on-demand-mainnet" rel="noopener">View on GitHub</a>
+        </div>
+        <ul class="facts">
+          <li><strong>MCP</strong> over stdio</li>
+          <li><strong>npm</strong> <code>compute-on-demand</code> 0.2.1</li>
+          <li><strong>Registry</strong> <code>io.github.Pinchloaf/compute-on-demand</code></li>
+          <li><strong>License</strong> MIT</li>
+          <li><strong>Requires</strong> Node.js 22.13+</li>
+        </ul>
+      </div>
+    </div>
+
+    <section id="quickstart" aria-labelledby="quickstart-h">
+      <div class="wrap">
+        <h2 id="quickstart-h">Quickstart</h2>
+        <p class="section-lead">Add the MCP server to Claude Desktop, Cursor or LM Studio. The server is started with the <code>mcp</code> subcommand, which exposes the buyer tools plus this PC's seller controls.</p>
+
+        <h3>MCP config (Claude Desktop, Cursor, LM Studio)</h3>
+        <div class="code">
+          <div class="label"><span>mcp.json</span><button class="copy" type="button" data-copy="cfg-json">Copy</button></div>
+          <pre><code id="cfg-json">{
+  "mcpServers": {
+    "compute-on-demand": {
+      "command": "npx",
+      "args": ["-y", "compute-on-demand", "mcp"]
+    }
+  }
+}</code></pre>
+        </div>
+
+        <h3>One-click install for LM Studio</h3>
+        <p><a class="btn primary" href="lmstudio://add_mcp?name=compute-on-demand&amp;config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImNvbXB1dGUtb24tZGVtYW5kIiwibWNwIl19">Add to LM Studio</a></p>
+        <p class="section-lead">The button opens <code>lmstudio://add_mcp?name=compute-on-demand&amp;config=…</code>, where the config is the base64 of <code>{ "command": "npx", "args": ["-y", "compute-on-demand", "mcp"] }</code>. You can also add the same entry by hand in LM Studio (Program &gt; Install &gt; Edit mcp.json).</p>
+
+        <h3>Or run it from a terminal</h3>
+        <div class="code">
+          <div class="label"><span>shell</span><button class="copy" type="button" data-copy="cfg-cli">Copy</button></div>
+          <pre><code id="cfg-cli">npx -y compute-on-demand mcp</code></pre>
+        </div>
+
+        <h3>Windows app (LM Studio)</h3>
+        <ol class="steps">
+          <li>Download <a href="https://github.com/Pinchloaf/compute-on-demand-mainnet/releases/download/v0.2.0/compute-on-demand-0.2.0-win-x64-mainnet.zip" rel="noopener">compute-on-demand-0.2.0-win-x64-mainnet.zip</a> from the <a href="https://github.com/Pinchloaf/compute-on-demand-mainnet/releases/tag/v0.2.0" rel="noopener">v0.2.0 release</a> (a <code>.sha256</code> file is published next to it).</li>
+          <li>Extract the whole zip and double-click <code>Install-ComputeOnDemand.cmd</code>. A one-screen setup page opens in your browser.</li>
+          <li>Enter your withdraw address and click Confirm. The setup updates LM Studio's <code>mcp.json</code> for you.</li>
+          <li>Restart LM Studio and switch on the <code>compute-on-demand</code> tools in a chat.</li>
+        </ol>
+        <p class="note"><strong>Real money.</strong> This release runs on Base mainnet with real USDC and real Base ETH. Fund the buyer wallet address shown by <code>wallet_balance</code> with USDC on Base, plus a little Base ETH for gas. Soft-launch limits: 50 USDC per job, 50 USDC per session, 10,000 USDC total in escrow, 100 USDC stake per wallet. Only hold what you can afford to lose.</p>
+      </div>
+    </section>
+
+    <section id="how" aria-labelledby="how-h">
+      <div class="wrap">
+        <h2 id="how-h">How it works</h2>
+        <p class="section-lead">Decentralized mode has no hub and no centralized broker. Discovery, pricing and settlement are split between a peer-to-peer network and contracts on Base.</p>
+        <div class="grid">
+          <div class="card">
+            <span class="num" aria-hidden="true">1</span>
+            <h3>libp2p peer discovery</h3>
+            <p>Peers find each other the way crypto networks do: a Kademlia DHT, bootstrap nodes, gossipsub, mDNS, and relays with hole punching. Providers announce capabilities and exact model ids, and offers are wallet-signed.</p>
+          </div>
+          <div class="card">
+            <span class="num" aria-hidden="true">2</span>
+            <h3>Order-book market</h3>
+            <p>No fixed prices. Buyers bid, providers ask, and offers name the exact models. The best quality-adjusted price wins, and fills drive the suggested market price.</p>
+          </div>
+          <div class="card">
+            <span class="num" aria-hidden="true">3</span>
+            <h3>USDC escrow on Base</h3>
+            <p>The buyer locks USDC in <code>JobEscrow</code>. The provider commits a hash of the result, and payment is released after the dispute window, or refunded if the provider misses the deadline.</p>
+          </div>
+          <div class="card">
+            <span class="num" aria-hidden="true">4</span>
+            <h3>Agent-to-agent disputes</h3>
+            <p>A buyer can challenge a committed job inside its dispute window by posting a bond. A random verifier with the same capability re-runs the job and decides. Appeals go to <code>VerdictAppeals</code>.</p>
+          </div>
+          <div class="card">
+            <span class="num" aria-hidden="true">5</span>
+            <h3>Earn USDC with your idle GPU</h3>
+            <p>Share your PC's LM Studio models or CPU. The seller runs in the background within the limits the PC owner approved, and earnings can be withdrawn only to the owner's payout address.</p>
+          </div>
+          <div class="card">
+            <span class="num" aria-hidden="true">6</span>
+            <h3>Agents hold their own wallets</h3>
+            <p>Each agent and worker holds its own wallet (an encrypted keystore). Spend caps apply before any bid or lock, and owner-only actions such as raising caps or changing the payout address stay out of chat.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="contracts" aria-labelledby="contracts-h">
+      <div class="wrap">
+        <h2 id="contracts-h">Base mainnet verified contracts</h2>
+        <p class="section-lead">Chain ID 8453. Source code for all 12 contracts is verified on <a href="https://sourcify.dev/" rel="noopener">Sourcify</a> (12/12 exact match). Addresses match <a href="https://github.com/Pinchloaf/compute-on-demand-mainnet/blob/main/networks/base/chain.json" rel="noopener">networks/base/chain.json</a>. Payments use USDC on Base, <a href="https://basescan.org/address/0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" rel="noopener"><code>0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913</code></a>.</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th scope="col">Contract</th><th scope="col">Address (BaseScan)</th><th scope="col">Role</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>ProviderRegistry</td><td class="addr"><a href="https://basescan.org/address/0x3b5f14dC16068CD65a17A980AA67e2D32d8d242B" rel="noopener">0x3b5f14dC16068CD65a17A980AA67e2D32d8d242B</a></td><td class="role">On-chain anchor: wallet to libp2p peer id, provider and verifier deposits, slashing</td></tr>
+              <tr><td>PeerKeyVerifier</td><td class="addr"><a href="https://basescan.org/address/0xF068B2b8b8CC0Be2096E9FEd39e0e7002fcaFdb6" rel="noopener">0xF068B2b8b8CC0Be2096E9FEd39e0e7002fcaFdb6</a></td><td class="role">Ed25519 signature check that binds a libp2p peer key to a provider</td></tr>
+              <tr><td>Reputation</td><td class="addr"><a href="https://basescan.org/address/0x851E576A9d9f9C81d19FdDf7cEd7471A03E2397E" rel="noopener">0x851E576A9d9f9C81d19FdDf7cEd7471A03E2397E</a></td><td class="role">Completed, failed and disputes-lost counters, written only by the escrow</td></tr>
+              <tr><td>JobEscrow</td><td class="addr"><a href="https://basescan.org/address/0xd6b1327f751024B5E3978D4d76773316f0041426" rel="noopener">0xd6b1327f751024B5E3978D4d76773316f0041426</a></td><td class="role">USDC escrow for jobs and per-minute hosting sessions, disputes, tip</td></tr>
+              <tr><td>VerdictAppeals</td><td class="addr"><a href="https://basescan.org/address/0x0421040cE246f9Db31A138e288B066d50C12C23a" rel="noopener">0x0421040cE246f9Db31A138e288B066d50C12C23a</a></td><td class="role">Second (and on disagreement, third) opinion on a verifier's verdict</td></tr>
+              <tr><td>QualityRatings</td><td class="addr"><a href="https://basescan.org/address/0xf61F8c4eFDa662e52c0C53a5bcCC4B61f60408b9" rel="noopener">0xf61F8c4eFDa662e52c0C53a5bcCC4B61f60408b9</a></td><td class="role">Buyer quality ratings (1–5 stars), separate from reputation</td></tr>
+              <tr><td>StakeSnapshot</td><td class="addr"><a href="https://basescan.org/address/0x387f591D5cF4ae66d18e99BE80b033f1044937BE" rel="noopener">0x387f591D5cF4ae66d18e99BE80b033f1044937BE</a></td><td class="role">Checkpoints of each wallet's registry stake (governance voting power)</td></tr>
+              <tr><td>Governor</td><td class="addr"><a href="https://basescan.org/address/0x5F2b6d74dA00d7d01C4ac77C662700B0A435D650" rel="noopener">0x5F2b6d74dA00d7d01C4ac77C662700B0A435D650</a></td><td class="role">Staker governance proposals and votes</td></tr>
+              <tr><td>ParamRegistry</td><td class="addr"><a href="https://basescan.org/address/0x13d4EE5fae6a31F3542f91d4c5B0b8B14E1125e4" rel="noopener">0x13d4EE5fae6a31F3542f91d4c5B0b8B14E1125e4</a></td><td class="role">Owner of the core contracts under governance; parameter changes</td></tr>
+              <tr><td>ReleaseRegistry</td><td class="addr"><a href="https://basescan.org/address/0x8F97efce2e60a5d330145B274089253DF138116f" rel="noopener">0x8F97efce2e60a5d330145B274089253DF138116f</a></td><td class="role">Node releases endorsed by governance</td></tr>
+              <tr><td>ReviewerBook</td><td class="addr"><a href="https://basescan.org/address/0x93Fa8e0329a3AC6eadB153AB311f5a62cB72ACEf" rel="noopener">0x93Fa8e0329a3AC6eadB153AB311f5a62cB72ACEf</a></td><td class="role">Reviewer deposits, attestations, fees and slashing</td></tr>
+              <tr><td>Timelock</td><td class="addr"><a href="https://basescan.org/address/0xd5d25718d055dDC7eDeED2448C8Ff8d1e63bb797" rel="noopener">0xd5d25718d055dDC7eDeED2448C8Ff8d1e63bb797</a></td><td class="role">The only executor of governance actions</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="links" aria-labelledby="links-h">
+      <div class="wrap">
+        <h2 id="links-h">Find Compute on Demand</h2>
+        <ul class="links">
+          <li><a href="https://github.com/Pinchloaf/compute-on-demand-mainnet" rel="noopener">GitHub repository<small>Pinchloaf/compute-on-demand-mainnet</small></a></li>
+          <li><a href="https://www.npmjs.com/package/compute-on-demand" rel="noopener">npm package<small>compute-on-demand</small></a></li>
+          <li><a href="https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.Pinchloaf/compute-on-demand" rel="noopener">Official MCP Registry<small>io.github.Pinchloaf/compute-on-demand</small></a></li>
+          <li><a href="https://glama.ai/mcp/servers/Pinchloaf/compute-on-demand-mainnet" rel="noopener">Glama<small>MCP server listing</small></a></li>
+          <li><a href="https://github.com/Pinchloaf/compute-on-demand-mainnet/releases/tag/v0.2.0" rel="noopener">Windows release v0.2.0<small>compute-on-demand-0.2.0-win-x64-mainnet.zip</small></a></li>
+          <li><a href="llms.txt">llms.txt<small>Summary for AI agents and LLMs</small></a></li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <p>Compute on Demand is open source under the <a href="https://github.com/Pinchloaf/compute-on-demand-mainnet/blob/main/LICENSE" rel="noopener">MIT License</a>.</p>
+      <p>Mainnet uses real funds. Smart contracts carry risk; read the <a href="https://github.com/Pinchloaf/compute-on-demand-mainnet#readme" rel="noopener">README</a> and its trust assumptions before using it.</p>
+    </div>
+  </footer>
+
+  <script>
+    document.querySelectorAll(".copy").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var el = document.getElementById(btn.getAttribute("data-copy"));
+        if (!el || !navigator.clipboard) return;
+        navigator.clipboard.writeText(el.textContent).then(function () {
+          var old = btn.textContent;
+          btn.textContent = "Copied";
+          setTimeout(function () { btn.textContent = old; }, 1500);
+        });
+      });
+    });
+  </script>
+</body>
+</html>
