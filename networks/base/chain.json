@@ -1,5 +1,8 @@
 {
-  "rpcUrl": "https://mainnet.base.org",
+  "rpcUrl": "https://base-rpc.publicnode.com",
+  "rpcUrls": [
+    "https://mainnet.base.org"
+  ],
   "chainId": 8453,
   "owner": "0x13d4EE5fae6a31F3542f91d4c5B0b8B14E1125e4",
   "pendingOwner": null,
@@ -98,7 +101,7 @@
   "providerDisputeStakeUsdc": 1,
   "safe": "0x6709f4F58B8fA178Ded5195B28068EAb806D1dcB",
   "sentinel": "0x1a591198eCe451Dfaf23CF775AE45d60dA1862AE",
-  "crossCheckRpc": "https://base-rpc.publicnode.com",
+  "crossCheckRpc": "https://mainnet.base.org",
   "confirmations": 2,
   "ownerNote": "Core contracts are owned by ParamRegistry (governance). The deployer kept no admin role; guardian (veto-only, expires after 12 months) and launch-guard arbiter = the Safe. No Safe accept-ownership step."
 }

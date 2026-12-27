@@ -38,7 +38,7 @@ if (args.includes("--help") || args.includes("-h")) {
 const flag = (k) => { const i = args.indexOf("--" + k); return i < 0 ? null : args[i + 1] && !args[i + 1].startsWith("--") ? args[i + 1] : true; };
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const FOUNDRY = process.env.FOUNDRY_BIN || path.join(os.homedir(), ".foundry", "bin");
-const MAINNET_RPC = flag("fork-url") || flag("rpc") || process.env.BASE_RPC_URL || "https://mainnet.base.org";
+const MAINNET_RPC = flag("fork-url") || flag("rpc") || process.env.BASE_RPC_URL || "https://base-rpc.publicnode.com";
 const USDC_BASE = USDC[8453];
 const GAS_ORACLE = "0x420000000000000000000000000000000000000F"; // OP-stack GasPriceOracle (L1 data fee)
 /** Chainlink L2 Sequencer Uptime Status Feed on Base mainnet (docs.chain.link). Base Sepolia has none (mock there). */
@@ -409,7 +409,7 @@ async function broadcast() {
   console.log(`Deploying Core + Governance to Base mainnet from ${w.address} (${ethers.formatEther(bal)} ETH); guardian/arbiter = Safe ${safe} (${si.threshold}-of-${si.owners.length}); sentinel ${sentinel}; tip/slash recipient ${tipAddr}`);
   // Explicit nonces (ethers would otherwise re-read the same pending nonce for back-to-back txs on a fast chain).
   const cfg = await deployMainnetStack(new SafeNonceManager(w), { safe, sentinel, feed, tipRecipient: tipAddr });
-  const out = { rpcUrl: "https://mainnet.base.org", ...cfg, network: "Base mainnet", launchLimits: LAUNCH.limits, verifierStakeUsdc: LAUNCH.verifierStakeUsdc, verifierMinAgeSec: LAUNCH.verifierMinAgeSec, providerDisputeStakeUsdc: LAUNCH.providerDisputeStakeUsdc, safe, sentinel, tipRecipient: tipAddr, crossCheckRpc: "https://base-rpc.publicnode.com", confirmations: 2, ownerNote: "Core contracts are owned by ParamRegistry (governance). The deployer kept no admin role; guardian (veto-only, expires after 12 months) and launch-guard arbiter = the Safe. No Safe accept-ownership step." };
+  const out = { rpcUrl: "https://base-rpc.publicnode.com", rpcUrls: ["https://mainnet.base.org"], ...cfg, network: "Base mainnet", launchLimits: LAUNCH.limits, verifierStakeUsdc: LAUNCH.verifierStakeUsdc, verifierMinAgeSec: LAUNCH.verifierMinAgeSec, providerDisputeStakeUsdc: LAUNCH.providerDisputeStakeUsdc, safe, sentinel, tipRecipient: tipAddr, crossCheckRpc: "https://mainnet.base.org", confirmations: 2, ownerNote: "Core contracts are owned by ParamRegistry (governance). The deployer kept no admin role; guardian (veto-only, expires after 12 months) and launch-guard arbiter = the Safe. No Safe accept-ownership step." };
   const dir = path.join(REPO, "networks", "base");
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, "chain.json"), JSON.stringify(out, null, 2) + "\n");
