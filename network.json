@@ -3,10 +3,10 @@
   "chainId": 8453,
   "chainFile": "networks/base/chain.json",
   "bootstrap": [
-    "/dns4/ark-workstation.tail635da0.ts.net/tcp/8443/wss/p2p/12D3KooWNo78qkLcuTMrtD3TzfG8ueMHtwuPaKKiXPEvy37fbEzN"
+    "/dns4/ark-workstation.tail635da0.ts.net/tcp/8443/wss/p2p/12D3KooWM2dGCJi6s7XqL1fkHi3hynprp92EpqYwQH7oC7auZ6XP"
   ],
   "relays": [
-    "/dns4/ark-workstation.tail635da0.ts.net/tcp/8443/wss/p2p/12D3KooWNo78qkLcuTMrtD3TzfG8ueMHtwuPaKKiXPEvy37fbEzN"
+    "/dns4/ark-workstation.tail635da0.ts.net/tcp/8443/wss/p2p/12D3KooWM2dGCJi6s7XqL1fkHi3hynprp92EpqYwQH7oC7auZ6XP"
   ],
   "seedMirrors": [],
   "seedKeys": [],
