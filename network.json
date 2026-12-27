@@ -1,7 +1,7 @@
 {
-  "name": "base-sepolia",
-  "chainId": 84532,
-  "chainFile": "networks/base-sepolia/chain.json",
+  "name": "base",
+  "chainId": 8453,
+  "chainFile": "networks/base/chain.json",
   "bootstrap": [
     "/dns4/ark-workstation.tail635da0.ts.net/tcp/8443/wss/p2p/12D3KooWNo78qkLcuTMrtD3TzfG8ueMHtwuPaKKiXPEvy37fbEzN"
   ],
@@ -12,5 +12,6 @@
   "seedKeys": [],
   "lan": false,
   "sellerPort": 4001,
-  "note": "Network settings shipped with the easy installer. TESTNET ONLY (Base Sepolia). bootstrap/relays: multiaddrs ending in /p2p/<peer id> of public seed/relay nodes; since 2026-12-25 the public seed/relay reached over HTTPS/WebSocket (wss) through an internet tunnel, so installed PCs on different networks can trade; PCs on the same LAN still find each other by mDNS. lan: false (public relay listed) lets PCs behind NAT reserve a relay slot and use UPnP/AutoNAT; LAN discovery (mDNS) stays on. sellerPort: TCP port the seller listens on (all interfaces); the next free port is used if it is taken. seedMirrors: HTTPS URLs of a signed seed list (cod-node seeds export --sign) that new installs fetch when every bootstrap address is offline; seedKeys: the ed25519:<key> public keys allowed to sign it (a list signed by any other key, expired, for another chain or older than one already seen is ignored). Both empty until someone runs a starter and publishes a list."
+  "releaseChannel": "mainnet",
+  "note": "Network settings shipped with the reviewed Base MAINNET release (releaseChannel mainnet, chain 8453). Real USDC and Base ETH. bootstrap/relays, seedMirrors, seedKeys, lan and sellerPort: see docs/seed-discovery.md. releaseMirrors: HTTPS bases serving endorsed node releases as <artifactHash>.json for the update check; releaseHosts: manifest hosts this install allows."
 }

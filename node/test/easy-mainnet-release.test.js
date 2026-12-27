@@ -32,8 +32,8 @@ test("testnet build refuses Base mainnet even with COD_ALLOW_MAINNET=8453, with 
     assert.throws(() => P.network(L), /only runs on the Base Sepolia testnet/);
   }
   const shipped = P.network(P.layout({ COD_EASY_HOME: tmp("shipped") }));
-  assert.equal(shipped.chainId, 84532);
-  assert.equal(shipped.mainnet, false);
+  assert.equal(shipped.chainId, 8453, "this repository ships the mainnet release");
+  assert.equal(shipped.mainnet, true);
 });
 
 test("mainnet release allows Base mainnet 8453 only, and opts the seller/buyer env in itself", async () => {
@@ -47,7 +47,7 @@ test("mainnet release allows Base mainnet 8453 only, and opts the seller/buyer e
   assert.throws(() => P.network(bad.L), /Base mainnet \(chain 8453\) only/);
   const eth = appWith("mn-eth", { chainId: 1, releaseChannel: "mainnet" }, { chainId: 1 });
   assert.throws(() => P.network(eth.L), /only/);
-  const tn = P.network(P.layout({ COD_EASY_HOME: tmp("tn2") }));
+  const tn = P.network(appWith("tn2", { chainId: 84532 }, { chainId: 84532 }).L);
   assert.equal(P.sellerEnv(P.layout({ COD_EASY_HOME: tmp("tn3") }), tn, { COD_ALLOW_MAINNET: "8453" }).COD_ALLOW_MAINNET, undefined);
 });
 
@@ -72,7 +72,7 @@ test("mainnet setup page and state: real USDC / Base ETH, soft-launch caps, gas 
   } finally {
     await w.close();
   }
-  const tn = await SU.state(P.layout({ COD_EASY_HOME: tmp("tnstate") }));
+  const tn = await SU.state(appWith("tnstate", { chainId: 84532 }, { chainId: 84532 }).L);
   assert.equal(tn.network.mainnet, false);
   assert.equal(tn.faucets.length, 2, "testnet keeps its faucet links");
 });
@@ -96,9 +96,10 @@ test("build-release --mainnet: refuses without networks/base/chain.json; mainnet
     assert.throws(() => execFileSync(process.execPath, [path.join(ROOTDIR, "scripts", "build-release.mjs"), "--mainnet", "--no-deps", "--out", out], { cwd: ROOTDIR, stdio: "pipe" }), /needs networks\/base\/chain\.json/);
     assert.deepEqual(fs.readdirSync(out), []);
   }
-  // default build keeps the committed testnet network.json
-  assert.equal(tn.chainId, 84532);
-  assert.equal(tn.releaseChannel, undefined);
+  // this repository commits the mainnet network.json
+  assert.equal(tn.chainId, 8453);
+  assert.equal(tn.releaseChannel, "mainnet");
+  assert.equal(tn.chainFile, "networks/base/chain.json");
 });
 
 test("Ed25519 manifest signing: sign with COD_RELEASE_SIGNING_KEY, verify, refuse tampering, another key and P-256 mixups", async () => {

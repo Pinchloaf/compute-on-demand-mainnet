@@ -3,7 +3,7 @@
 // against a local fork first.
 //
 //   Dry run (default; no real funds; only reads from the mainnet RPC, never sends to it):
-//     node scripts/mainnet-deploy.mjs --fork [--fork-url https://mainnet.base.org] [--safe 0xSAFE] [--sentinel 0xHOT]
+//     node scripts/mainnet-deploy.mjs --fork --tip 0xTIP [--fork-url https://mainnet.base.org] [--safe 0xSAFE] [--sentinel 0xHOT]
 //   Starts anvil --fork-url (chain id 8453), deploys the core set with the launch parameters, wires the launch-guard
 //   arbiter (the Safe) and the REAL Base sequencer uptime feed, deploys the governance stack (mainnet profile, the Safe
 //   as veto-only guardian for 12 months) and hands the core set to ParamRegistry. Then it verifies the wiring and runs a
@@ -12,7 +12,9 @@
 //
 //   Broadcast (REAL mainnet; only when Darren has said go):
 //     COD_DEPLOYER_KEY=0x… COD_MAINNET_CONFIRM=deploy-base-mainnet COD_ALLOW_MAINNET=8453 \
-//       node scripts/mainnet-deploy.mjs --broadcast --rpc https://mainnet.base.org --safe 0xSAFE [--sentinel 0xHOT]
+//       node scripts/mainnet-deploy.mjs --broadcast --rpc https://mainnet.base.org --safe 0xSAFE --tip 0xTIP [--sentinel 0xHOT] [--confirmations 2]
+//   --tip is REQUIRED: the mainnet tip / slash recipient (JobEscrow.tipRecipient + slashSink, Governor.tip, ReviewerBook.tip),
+//   e.g. the 2-of-3 Safe. On --broadcast the Base Sepolia testnet tip wallet 0x9050…75b3 is refused.
 //   Refuses unless the Safe is a deployed Safe with threshold >= 2, the deployer has enough ETH, the sequencer feed
 //   answers "up", and both confirmation env vars are set. The deployer keeps ownership only until governance adopts the
 //   set (same run), so there is NO Safe accept-ownership step: the Safe is the veto-only guardian (and the arbiter).
@@ -21,6 +23,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { ethers } from "ethers";
 import { deployAll, contracts, USDC, TIP_ADDRESS, artifact } from "../src/chain.js";
 import { SafeNonceManager } from "../src/wallet.js";
@@ -29,17 +32,32 @@ import { TIMES } from "../src/gov/decode.js";
 
 const args = process.argv.slice(2);
 if (args.includes("--help") || args.includes("-h")) {
-  console.log(fs.readFileSync(new URL(import.meta.url), "utf8").split("\n").slice(1, 20).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
+  console.log(fs.readFileSync(new URL(import.meta.url), "utf8").split("\n").slice(1, 22).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
   process.exit(0);
 }
 const flag = (k) => { const i = args.indexOf("--" + k); return i < 0 ? null : args[i + 1] && !args[i + 1].startsWith("--") ? args[i + 1] : true; };
-const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..", "..");
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const FOUNDRY = process.env.FOUNDRY_BIN || path.join(os.homedir(), ".foundry", "bin");
 const MAINNET_RPC = flag("fork-url") || flag("rpc") || process.env.BASE_RPC_URL || "https://mainnet.base.org";
 const USDC_BASE = USDC[8453];
 const GAS_ORACLE = "0x420000000000000000000000000000000000000F"; // OP-stack GasPriceOracle (L1 data fee)
 /** Chainlink L2 Sequencer Uptime Status Feed on Base mainnet (docs.chain.link). Base Sepolia has none (mock there). */
 export const SEQUENCER_FEED_BASE = "0xBCF85224fc0756B9Fa45aA7892530B47e10b6433";
+/** Base Sepolia (testnet) tip wallet: never a mainnet tip recipient. */
+export const TESTNET_TIP_ADDRESS = TIP_ADDRESS;
+/**
+ * Parse the required --tip <address>. Returns the checksummed address or throws.
+ * broadcast: also refuse the testnet tip wallet.
+ */
+export function parseTip(v, { broadcast = false } = {}) {
+  if (v == null) throw new Error("--tip <address> is required (the mainnet tip / slash recipient, e.g. the 2-of-3 Safe)");
+  if (v === true) throw new Error("--tip needs an address");
+  if (!ethers.isAddress(v)) throw new Error(`--tip ${v} is not a valid Ethereum address`);
+  const a = ethers.getAddress(v);
+  if (a === ethers.ZeroAddress) throw new Error("--tip must not be the zero address");
+  if (broadcast && eq(a, TESTNET_TIP_ADDRESS)) throw new Error(`--tip ${a} is the Base Sepolia testnet tip wallet; refusing to use it on Base mainnet`);
+  return a;
+}
 export const GUARDIAN_LIFE_SEC = 365 * 86400; // GD3: about 12 months; the Safe may renounce earlier (10+ operators)
 const CORE_CONTRACTS = ["ProviderRegistry", "Reputation", "JobEscrow", "PeerKeyVerifier", "QualityRatings", "VerdictAppeals"];
 const GOV_CONTRACTS = ["Governor", "Timelock", "ParamRegistry", "ReleaseRegistry", "ReviewerBook", "StakeSnapshot"];
@@ -122,10 +140,11 @@ async function sequencerFeedStatus(p, feed) {
  * Deploy Core + Governance on the signer's chain (a local Base mainnet fork, or Base mainnet on --broadcast).
  * The deployer owns the core set only until deployGovernance hands it to ParamRegistry in the same run.
  */
-export async function deployMainnetStack(signer, { safe, sentinel, feed = SEQUENCER_FEED_BASE }) {
+export async function deployMainnetStack(signer, { safe, sentinel, feed = SEQUENCER_FEED_BASE, tipRecipient }) {
+  const tipAddr = parseTip(tipRecipient ?? null);
   const me = await signer.getAddress();
   const env = { COD_ALLOW_MAINNET: "8453" }; // this script is the launch tool; --broadcast needs COD_ALLOW_MAINNET=8453 from the operator
-  const core = await deployAll(signer, { owner: me, arbiter: safe, ...LAUNCH, env });
+  const core = await deployAll(signer, { owner: me, arbiter: safe, ...LAUNCH, tipRecipient: tipAddr, env });
   const reg = new ethers.Contract(core.registry, artifact("ProviderRegistry").abi, signer);
   const esc = new ethers.Contract(core.escrow, artifact("JobEscrow").abi, signer);
   core.peerVerifier = await reg.peerVerifier();
@@ -137,6 +156,8 @@ export async function deployMainnetStack(signer, { safe, sentinel, feed = SEQUEN
   process.env.COD_ALLOW_MAINNET = "8453"; // deployGovernance reads process.env (assertSafeChain)
   let gov;
   try {
+    // deployGovernance takes Governor.tip and ReviewerBook.tip from core.tipRecipient (= tipAddr).
+    if (!eq(core.tipRecipient, tipAddr)) throw new Error(`core tipRecipient ${core.tipRecipient} != --tip ${tipAddr}`);
     gov = await deployGovernance(signer, core, { testnet: false, times: PILOT_TIMES, ...GOV_LAUNCH, guardian: safe, sentinel: sentinel || safe, canary: safe });
   } finally {
     if (prev === undefined) delete process.env.COD_ALLOW_MAINNET; else process.env.COD_ALLOW_MAINNET = prev;
@@ -146,7 +167,7 @@ export async function deployMainnetStack(signer, { safe, sentinel, feed = SEQUEN
 
 /**
  * Read-only post-deploy verification of a Core + Governance mainnet set. Returns { ok, checks: [{ ok, what }] }.
- * expect: { safe, sentinel } (optional).
+ * expect: { safe, sentinel, tip } (optional). The tip defaults to cfg.tipRecipient (written by the deploy).
  */
 export async function verifyMainnetStack(p, cfg, expect = {}) {
   const checks = [];
@@ -175,6 +196,16 @@ export async function verifyMainnetStack(p, cfg, expect = {}) {
   ck(eq(await esc.sequencerFeed(), SEQUENCER_FEED_BASE) && cfg.sequencerFeedMock !== true, "real Base sequencer uptime feed wired (no mock)");
   // Launch parameters
   ck((await esc.tipBps()) === 200n, "tip 2%");
+  // Tip / slash recipient: all four on-chain slots must equal the expected --tip (recorded as tipRecipient in chain.json).
+  const tipWant = expect.tip || cfg.tipRecipient;
+  const tipOk = !!tipWant && ethers.isAddress(tipWant) && !eq(tipWant, ethers.ZeroAddress);
+  ck(tipOk, "tip recipient recorded (chain.json tipRecipient) = " + (tipWant || "(missing)"));
+  ck(tipOk && !eq(tipWant, TESTNET_TIP_ADDRESS), "tip recipient is not the Base Sepolia testnet tip wallet " + TESTNET_TIP_ADDRESS);
+  const govTip = new ethers.Contract(g.governor, A("Governor"), p), bookTip = new ethers.Contract(g.book, A("ReviewerBook"), p);
+  for (const [what, c, f] of [["JobEscrow.tipRecipient()", esc, "tipRecipient"], ["JobEscrow.slashSink()", esc, "slashSink"], ["Governor.tip()", govTip, "tip"], ["ReviewerBook.tip()", bookTip, "tip"]]) {
+    const got = await c[f]().catch(() => null);
+    ck(tipOk && got && eq(got, tipWant), `${what} = tip recipient ${tipWant} (on-chain ${got})`);
+  }
   ck((await esc.maxJobAmount()) === 50_000000n && (await esc.maxSessionHold()) === 50_000000n && (await esc.maxEscrowBalance()) === 10_000_000000n, "caps 50 USDC/job, 50 USDC/session, 10,000 USDC escrow");
   ck((await reg.maxStakePerWallet()) === 100_000000n, "stake cap 100 USDC per wallet");
   ck((await esc.providerDisputeStake()) === 1_000000n, "provider dispute deposit 1 USDC");
@@ -237,17 +268,18 @@ async function forkDryRun() {
       safe = rc.logs.map((l) => { try { return f.interface.parseLog(l); } catch { return null; } }).find(Boolean).args.proxy;
     }
     const sentinel = flag("sentinel") && flag("sentinel") !== true ? ethers.getAddress(flag("sentinel")) : flag("pauser") && flag("pauser") !== true ? ethers.getAddress(flag("pauser")) : ethers.Wallet.createRandom().address;
+    const tipAddr = parseTip(flag("tip"));
     const dep = await signerOf(deployerAddr);
     const bn = async () => Number(await send("eth_blockNumber", [])); // raw: ethers caches getBlockNumber
     const fs0 = await sequencerFeedStatus(p, SEQUENCER_FEED_BASE);
     ok(fs0.ok, `real Base sequencer uptime feed ${SEQUENCER_FEED_BASE} answers "${fs0.description}" = up (fork block ${report.forkBlock})`);
     const b0 = await bn();
-    const cfg = await deployMainnetStack(dep, { safe, sentinel });
+    const cfg = await deployMainnetStack(dep, { safe, sentinel, tipRecipient: tipAddr });
     const b1 = await bn();
     const g = cfg.governance;
-    report.deployed = { registry: cfg.registry, reputation: cfg.reputation, escrow: cfg.escrow, peerVerifier: cfg.peerVerifier, appeals: cfg.appeals, ratings: cfg.ratings, governor: g.governor, timelock: g.timelock, params: g.params, releases: g.releases, book: g.book, snapshot: g.snapshot, sequencerFeed: cfg.sequencerFeed, safe, sentinel };
+    report.deployed = { registry: cfg.registry, reputation: cfg.reputation, escrow: cfg.escrow, peerVerifier: cfg.peerVerifier, appeals: cfg.appeals, ratings: cfg.ratings, governor: g.governor, timelock: g.timelock, params: g.params, releases: g.releases, book: g.book, snapshot: g.snapshot, sequencerFeed: cfg.sequencerFeed, safe, sentinel, tipRecipient: tipAddr };
     console.log("  deployed: " + JSON.stringify(report.deployed));
-    const v = await verifyMainnetStack(p, { ...cfg, safe, sentinel }, { safe, sentinel });
+    const v = await verifyMainnetStack(p, { ...cfg, safe, sentinel }, { safe, sentinel, tip: tipAddr });
     for (const c of v.checks) ok(c.ok, "verify: " + c.what);
     const hashes = await deployerTxs(p, deployerAddr, b0 + 1, b1);
     const c = contracts({ ...cfg, rpcUrl: url }, p);
@@ -275,12 +307,12 @@ async function forkDryRun() {
     await (await as("buyer", usdc).approve(cfg.escrow, ethers.MaxUint256)).wait();
     const now = async () => (await p.getBlock("latest")).timestamp;
     const job = async (amt) => { const r = await (await as("buyer", c.escrow).createJob(W.prov, amt, (await now()) + 3600, ethers.id("spec"), 3, false)).wait(); return r.logs.map((l) => { try { return c.escrow.interface.parseLog(l); } catch { return null; } }).find((e) => e && e.name === "JobCreated").args.id; };
-    const tip0 = await usdc.balanceOf(TIP_ADDRESS), pv0 = await usdc.balanceOf(W.prov);
+    const tip0 = await usdc.balanceOf(tipAddr), pv0 = await usdc.balanceOf(W.prov);
     const j1 = await job(10_000000n);
     ok(await c.escrow.disputable(j1), "10 USDC job to a provider with a 10 USDC deposit is disputable (3 verifiers with >= 22 USDC free stake)");
     await (await as("prov", c.escrow).commitResult(j1, ethers.id("r"))).wait();
     await (await as("buyer", c.escrow).release(j1)).wait();
-    ok((await usdc.balanceOf(W.prov)) - pv0 === 9_800000n && (await usdc.balanceOf(TIP_ADDRESS)) - tip0 === 200000n, "release: provider +9.80 USDC, tip +0.20 USDC to the tip wallet (real USDC transfers)");
+    ok((await usdc.balanceOf(W.prov)) - pv0 === 9_800000n && (await usdc.balanceOf(tipAddr)) - tip0 === 200000n, `release: provider +9.80 USDC, tip +0.20 USDC to the tip recipient ${tipAddr} (real USDC transfers)`);
     const j2 = await job(10_000000n);
     await (await as("prov", c.escrow).commitResult(j2, ethers.id("bad"))).wait();
     await (await as("buyer", c.escrow).challenge(j2)).wait();
@@ -341,10 +373,19 @@ async function broadcast() {
   if (!rpc || !ethers.isAddress(safe)) throw new Error("--rpc and --safe are required");
   if (sentinelFlag && !ethers.isAddress(sentinelFlag)) throw new Error("--sentinel must be an address");
   const sentinel = sentinelFlag ? ethers.getAddress(sentinelFlag) : ethers.getAddress(safe);
+  const tipAddr = parseTip(flag("tip"), { broadcast: true });
   const p = new ethers.JsonRpcProvider(rpc, undefined, { cacheTimeout: -1 }); // no request cache: fresh nonces
   if (Number((await p.getNetwork()).chainId) !== 8453) throw new Error("not Base mainnet");
   // Base fees: ethers' default priority fee is 1 gwei, ~100x what Base needs (it would cost ~0.01 ETH instead of ~0.0001).
   // Use the node's suggested priority fee (capped by --max-priority-gwei, default 0.01) and maxFee = 2 x base + priority.
+  // --confirmations N (default 1): wait for N blocks after each tx, so a load-balanced public RPC never estimates the next
+  // step against a node that has not seen the previous one.
+  const conf = Number(flag("confirmations") || 1);
+  if (!Number.isInteger(conf) || conf < 1 || conf > 20) throw new Error("--confirmations must be 1..20");
+  if (conf > 1) {
+    const wait1 = ethers.TransactionResponse.prototype.wait;
+    ethers.TransactionResponse.prototype.wait = function (c, t) { return wait1.call(this, Math.max(conf, c ?? 1), t); };
+  }
   const capPrio = ethers.parseUnits(String(flag("max-priority-gwei") || "0.01"), "gwei");
   p.getFeeData = async () => {
     const base = (await p.getBlock("latest")).baseFeePerGas ?? 0n;
@@ -365,14 +406,14 @@ async function broadcast() {
   if (bal < need) throw new Error(`deployer ${w.address} has ${ethers.formatEther(bal)} ETH; fund at least ${ethers.formatEther(need)} (see the dry-run estimate)`);
   const fd = await p.getFeeData();
   console.log(`Fees: base+priority ${ethers.formatUnits(fd.gasPrice, "gwei")} gwei (priority ${ethers.formatUnits(fd.maxPriorityFeePerGas, "gwei")}, max ${ethers.formatUnits(fd.maxFeePerGas, "gwei")})`);
-  console.log(`Deploying Core + Governance to Base mainnet from ${w.address} (${ethers.formatEther(bal)} ETH); guardian/arbiter = Safe ${safe} (${si.threshold}-of-${si.owners.length}); sentinel ${sentinel}`);
+  console.log(`Deploying Core + Governance to Base mainnet from ${w.address} (${ethers.formatEther(bal)} ETH); guardian/arbiter = Safe ${safe} (${si.threshold}-of-${si.owners.length}); sentinel ${sentinel}; tip/slash recipient ${tipAddr}`);
   // Explicit nonces (ethers would otherwise re-read the same pending nonce for back-to-back txs on a fast chain).
-  const cfg = await deployMainnetStack(new SafeNonceManager(w), { safe, sentinel, feed });
-  const out = { rpcUrl: "https://mainnet.base.org", ...cfg, network: "Base mainnet", launchLimits: LAUNCH.limits, verifierStakeUsdc: LAUNCH.verifierStakeUsdc, verifierMinAgeSec: LAUNCH.verifierMinAgeSec, providerDisputeStakeUsdc: LAUNCH.providerDisputeStakeUsdc, safe, sentinel, crossCheckRpc: "https://base-rpc.publicnode.com", confirmations: 2, ownerNote: "Core contracts are owned by ParamRegistry (governance). The deployer kept no admin role; guardian (veto-only, expires after 12 months) and launch-guard arbiter = the Safe. No Safe accept-ownership step." };
+  const cfg = await deployMainnetStack(new SafeNonceManager(w), { safe, sentinel, feed, tipRecipient: tipAddr });
+  const out = { rpcUrl: "https://mainnet.base.org", ...cfg, network: "Base mainnet", launchLimits: LAUNCH.limits, verifierStakeUsdc: LAUNCH.verifierStakeUsdc, verifierMinAgeSec: LAUNCH.verifierMinAgeSec, providerDisputeStakeUsdc: LAUNCH.providerDisputeStakeUsdc, safe, sentinel, tipRecipient: tipAddr, crossCheckRpc: "https://base-rpc.publicnode.com", confirmations: 2, ownerNote: "Core contracts are owned by ParamRegistry (governance). The deployer kept no admin role; guardian (veto-only, expires after 12 months) and launch-guard arbiter = the Safe. No Safe accept-ownership step." };
   const dir = path.join(REPO, "networks", "base");
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, "chain.json"), JSON.stringify(out, null, 2) + "\n");
-  const v = await verifyMainnetStack(p, out, { safe, sentinel });
+  const v = await verifyMainnetStack(p, out, { safe, sentinel, tip: tipAddr });
   fs.writeFileSync(path.join(dir, "mainnet-verify.json"), JSON.stringify(v, null, 2) + "\n");
   console.log(JSON.stringify(out, null, 2));
   for (const c of v.checks) console.log((c.ok ? "  ok - " : "  FAIL - ") + c.what);
@@ -398,4 +439,4 @@ const main = async () => {
   fs.writeFileSync(out, JSON.stringify(r, null, 2));
   console.log(`\nFORK DRY RUN PASSED (${r.checks.length} checks). Report: ${out}`);
 };
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) main().catch((e) => { console.error(e.message || e); process.exit(1); });
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) main().catch((e) => { console.error(e.message || e); process.exit(1); });

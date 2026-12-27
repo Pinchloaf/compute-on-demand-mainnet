@@ -695,7 +695,12 @@ export class ProviderNode {
     const ratio = this.askRatio(tool, model && model.id);
     const priceUsd = ceil6(ref.refUsd * ratio);
     const att = this.attestationReport();
-    return { tool, price: ref.pub, model, priceUsd, referenceUsd: ref.refUsd, askRatio: ratio, priceUnits: units(priceUsd).toString(), wallet: this.address, deadlineSec: 600, jobKey: this.jobKeys.issue({ peerId: from, cls: "quote" }), ...(att ? { attestation: att } : {}), tip: { bps: 200, note: "2% tip is deducted in-contract from the provider payout and sent to 0x90503aa561aAFb274Bf59bDc5b014A406Bf375b3" } };
+    return { tool, price: ref.pub, model, priceUsd, referenceUsd: ref.refUsd, askRatio: ratio, priceUnits: units(priceUsd).toString(), wallet: this.address, deadlineSec: 600, jobKey: this.jobKeys.issue({ peerId: from, cls: "quote" }), ...(att ? { attestation: att } : {}), tip: this.tipInfo() };
+  }
+  /** Quote tip line: names this deployment's tip recipient (chain.json tipRecipient), never a hardcoded wallet. */
+  tipInfo() {
+    const to = this.cfg && ethers.isAddress(this.cfg.tipRecipient) && this.cfg.tipRecipient !== ethers.ZeroAddress ? ethers.getAddress(this.cfg.tipRecipient) : null;
+    return { bps: 200, ...(to ? { to } : {}), note: `2% tip is deducted in-contract from the provider payout and sent to ${to || "the tip recipient set in the escrow contract"}` };
   }
   // ------------------------------------------------------------ jobs
   quoteFor(tool, args) {
@@ -710,7 +715,7 @@ export class ProviderNode {
     }
     const ratio = this.askRatio(tool, model && model.id);
     const priceUsd = ceil6(ref.refUsd * ratio); // this provider's ask (take-it price)
-    return { tool, args: ref.args, model, priceUsd, referenceUsd: ref.refUsd, askRatio: ratio, priceUnits: units(priceUsd).toString(), wallet: this.address, specHash: ref.specHash, deadlineSec: 600, tip: { bps: 200, note: "2% tip is deducted in-contract from the provider payout and sent to 0x90503aa561aAFb274Bf59bDc5b014A406Bf375b3" } };
+    return { tool, args: ref.args, model, priceUsd, referenceUsd: ref.refUsd, askRatio: ratio, priceUnits: units(priceUsd).toString(), wallet: this.address, specHash: ref.specHash, deadlineSec: 600, tip: this.tipInfo() };
   }
   // ------------------------------------------------------------ capacity holds (issue #19)
   // An accept promises nothing about capacity (many bids can be accepted at once), so the buyer asks for a

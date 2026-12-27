@@ -23,7 +23,7 @@ const { ethers } = await import("ethers");
 
 const PAYOUT = ethers.getAddress("0x00000000000000000000000000000000da77e400");
 const BEEF = ethers.getAddress("0x00000000000000000000000000000000000be5ef");
-const TIP = "0x90503aa561aAFb274Bf59bDc5b014A406Bf375b3";
+const TIP = "0x6709f4F58B8fA178Ded5195B28068EAb806D1dcB"; // Base mainnet tip recipient (the Safe)
 const ABSENT = [1]; // nothing listens on port 1
 const present = async () => ({ ok: true, models: ["qwen3-4b-instruct"] });
 const absent = async () => ({ ok: false, reason: "fetch failed" });

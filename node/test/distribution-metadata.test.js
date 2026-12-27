@@ -69,7 +69,7 @@ test("npm pack --dry-run: clean runtime-only tarball", () => {
   const out = execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], shell: process.platform === "win32" });
   const [pack] = JSON.parse(out);
   const files = pack.files.map((f) => f.path.replace(/\\/g, "/"));
-  for (const must of ["package.json", "node/src/easy/cli.js", "node/src/easy/mcp-combined.js", "node/package.json", "network.json", "networks/base-sepolia/chain.json", "worker/lib/config.cjs", "hub/pricing.json", "server.json"]) assert.ok(files.includes(must), "tarball has " + must);
+  for (const must of ["package.json", "node/src/easy/cli.js", "node/src/easy/mcp-combined.js", "node/package.json", "network.json", "networks/base/chain.json", "networks/base-sepolia/chain.json", "worker/lib/config.cjs", "hub/pricing.json", "server.json"]) assert.ok(files.includes(must), "tarball has " + must);
   const bad = files.filter((f) => /(^|\/)(test|tests|node_modules|\.git|docs|contracts|scripts|demo-state|release)\//.test(f) || /\.test\.(c|m)?js$/.test(f) || /(^|\/)\.env/.test(f) || /wallet\.json$|\.pem$|\.key$|peer-key\.pb$|keystore|credentials\.json$|settings\.json$|consent.*\.json$|\.sqlite|\.db$|\.log$/.test(f));
   assert.deepEqual(bad, [], "no tests, secrets or junk in the tarball");
   const secret = [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, /private[_ ]?key["'\s:=]+0x[0-9a-fA-F]{64}\b/i];

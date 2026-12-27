@@ -42,18 +42,32 @@ try {
   const base = { ...process.env, COD_DEPLOYER_KEY: dep.privateKey, BASE_RPC_URL: RPC };
   delete base.COD_MAINNET_CONFIRM; delete base.COD_ALLOW_MAINNET;
   const run = (extra, e = base) => { try { return { ok: true, o: execFileSync("node", ["scripts/mainnet-deploy.mjs", "--broadcast", "--rpc", RPC, ...extra], { cwd: REPO + "/node", env: e, encoding: "utf8", stdio: "pipe" }) }; } catch (x) { return { ok: false, o: String(x.stderr || x.message).trim().split("\n")[0].slice(0, 300) }; } };
-  const args = ["--safe", safe, "--sentinel", sentinel];
+  const TESTNET_TIP = "0x90503aa561aAFb274Bf59bDc5b014A406Bf375b3";
+  const args = ["--safe", safe, "--sentinel", sentinel, "--tip", safe]; // the fork's Safe stands in for the mainnet 2-of-3 Safe (tip wallet)
   let r = run(args);
   check(!r.ok && /COD_MAINNET_CONFIRM/.test(r.o), "refuses without COD_MAINNET_CONFIRM: " + r.o);
   r = run(args, { ...base, COD_MAINNET_CONFIRM: "deploy-base-mainnet" });
   check(!r.ok && /COD_ALLOW_MAINNET/.test(r.o), "refuses without COD_ALLOW_MAINNET=8453: " + r.o);
   const envC = { ...base, COD_MAINNET_CONFIRM: "deploy-base-mainnet", COD_ALLOW_MAINNET: "8453" };
-  r = run(["--safe", W[1].address, "--sentinel", sentinel], envC);
+  r = run(["--safe", W[1].address, "--sentinel", sentinel, "--tip", safe], envC);
   check(!r.ok && /not a deployed Safe/.test(r.o), "refuses an EOA as --safe: " + r.o);
-  r = run(["--safe", safe, "--sentinel", "nope"], envC);
+  r = run(["--safe", safe, "--sentinel", "nope", "--tip", safe], envC);
   check(!r.ok && /--sentinel must be an address/.test(r.o), "refuses a bad --sentinel: " + r.o);
-  r = run(["--safe", safe, "--sentinel", sentinel, "--sequencer-feed", W[1].address], envC);
+  r = run(["--safe", safe, "--sentinel", sentinel, "--sequencer-feed", W[1].address, "--tip", safe], envC);
   check(!r.ok && /sequencer-feed must be the Base mainnet feed/.test(r.o), "refuses a sequencer feed other than the real Base feed: " + r.o);
+  // --tip is required and must be a valid, non-zero, non-testnet address
+  r = run(["--safe", safe, "--sentinel", sentinel], envC);
+  check(!r.ok && /--tip <address> is required/.test(r.o), "refuses a missing --tip: " + r.o);
+  r = run(["--safe", safe, "--sentinel", sentinel, "--tip"], envC);
+  check(!r.ok && /--tip needs an address/.test(r.o), "refuses --tip without a value: " + r.o);
+  r = run(["--safe", safe, "--sentinel", sentinel, "--tip", "nope"], envC);
+  check(!r.ok && /not a valid Ethereum address/.test(r.o), "refuses a bad --tip: " + r.o);
+  r = run(["--safe", safe, "--sentinel", sentinel, "--tip", ethers.ZeroAddress], envC);
+  check(!r.ok && /zero address/.test(r.o), "refuses the zero address as --tip: " + r.o);
+  r = run(["--safe", safe, "--sentinel", sentinel, "--tip", TESTNET_TIP], envC);
+  check(!r.ok && /testnet tip wallet/.test(r.o), "refuses the Base Sepolia testnet tip wallet as --tip: " + r.o);
+  r = run(["--safe", safe, "--sentinel", sentinel, "--tip", TESTNET_TIP.toLowerCase()], envC);
+  check(!r.ok && /testnet tip wallet/.test(r.o), "refuses the testnet tip wallet (lowercase) as --tip: " + r.o);
   const poor = ethers.Wallet.createRandom();
   r = run(args, { ...envC, COD_DEPLOYER_KEY: poor.privateKey });
   check(!r.ok && /fund at least/.test(r.o), "refuses an unfunded deployer: " + r.o);
@@ -64,6 +78,7 @@ try {
   const cj = JSON.parse(fs.readFileSync(REPO + "/networks/base/chain.json", "utf8"));
   const g = cj.governance || {};
   out(`chain.json: chainId ${cj.chainId} registry ${cj.registry} escrow ${cj.escrow} governor ${g.governor} params ${g.params} safe ${cj.safe} sentinel ${cj.sentinel}`);
+  check(String(cj.tipRecipient).toLowerCase() === safe.toLowerCase(), `chain.json records tipRecipient = --tip (${cj.tipRecipient})`);
   check(!!g.governor && !!g.timelock && !!g.params && !!g.releases && !!g.book && !!g.snapshot, "chain.json records the governance stack");
   check(!fs.existsSync(REPO + "/networks/base/safe-accept-ownership.json"), "no Safe accept-ownership batch (ParamRegistry adopted the set during the deploy)");
   const vf = JSON.parse(fs.readFileSync(REPO + "/networks/base/mainnet-verify.json", "utf8"));
@@ -87,6 +102,14 @@ try {
   check((await esc.owner()).toLowerCase() === g.params.toLowerCase(), "JobEscrow owned by ParamRegistry, not the Safe");
   check((await gov.guardian()).toLowerCase() === safe.toLowerCase(), "Safe is the guardian");
   check((await esc.arbiter()).toLowerCase() === safe.toLowerCase(), "Safe is the launch-guard arbiter");
+  {
+    const e2 = new ethers.Contract(cj.escrow, ["function tipRecipient() view returns (address)", "function slashSink() view returns (address)"], p);
+    const gv = new ethers.Contract(g.governor, ["function tip() view returns (address)"], p);
+    const bk = new ethers.Contract(g.book, ["function tip() view returns (address)"], p);
+    const slots = { "JobEscrow.tipRecipient()": await e2.tipRecipient(), "JobEscrow.slashSink()": await e2.slashSink(), "Governor.tip()": await gv.tip(), "ReviewerBook.tip()": await bk.tip() };
+    for (const [k, v] of Object.entries(slots)) check(v.toLowerCase() === safe.toLowerCase(), `${k} = --tip ${safe} (on-chain ${v})`);
+    check(!Object.values(slots).some((v) => v.toLowerCase() === TESTNET_TIP.toLowerCase()), "no tip/slash slot points at the Base Sepolia testnet tip wallet");
+  }
   let x = await rev(esc.connect(W[1]).setLimits.staticCall(100_000000n, 100_000000n, 20_000_000000n));
   check(x !== "ok", `a Safe signer cannot setLimits directly ("${x}")`);
   x = await rev(gov.connect(W[1]).veto.staticCall(ethers.ZeroHash));

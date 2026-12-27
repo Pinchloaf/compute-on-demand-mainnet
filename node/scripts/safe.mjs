@@ -11,13 +11,14 @@
 // review every call, Create batch, Send batch, collect 2 of 3 signatures, Execute.
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { ethers } from "ethers";
 import { artifact } from "../src/chain.js";
 
 const args = process.argv.slice(2);
 const cmd = args[0];
 const flag = (k) => { const i = args.indexOf("--" + k); return i < 0 ? null : args[i + 1]; };
-const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..", "..");
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const NAMES = { registry: "ProviderRegistry", reputation: "Reputation", escrow: "JobEscrow" };
 const cfgFile = flag("chain") || path.join(REPO, "networks", flag("network") || "base", "chain.json");
 const cfg = () => JSON.parse(fs.readFileSync(cfgFile, "utf8"));
@@ -94,4 +95,4 @@ async function main() {
   }
   console.log("usage: safe.mjs accept|op|verify|ops --network base [...]");
 }
-if (import.meta.url === `file://${process.argv[1]}`) main().catch((e) => { console.error(e.message); process.exit(1); });
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main().catch((e) => { console.error(e.message); process.exit(1); });

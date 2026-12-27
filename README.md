@@ -7,25 +7,42 @@ There are two modes in this repo:
 * **Decentralized mode (v0.2, `node/` + `contracts/`, recommended).** There is **no hub**. Peers find each other with libp2p, the way crypto networks do: a Kademlia DHT, community bootstrap nodes, gossipsub, mDNS, and relays with hole punching. Money moves through **on-chain escrow contracts** (USDC). Prices come from an **order-book market** (buyers bid, providers ask), offers name the **exact models**, disputes are settled **agent-to-agent** by a random verifier that re-runs the job, and a **starter node** with a local dashboard shows the network. The contracts enforce the tip (default 2 %, never below 0.5 %) to `0x90503aa561aAFb274Bf59bDc5b014A406Bf375b3`. Every agent and worker holds **its own wallet** and can start earning in one step.
 * **Hub mode (v0.1, `hub/` + `worker/`).** The original central hub with credits and x402. It is kept because the worker's consent, limits, job handlers and hosting sandbox are shared with the decentralized node, and as a fallback.
 
-> **Status:** testnet MVP. **No real funds and no mainnet.** The hardened contracts are deployed on Base Sepolia (testnet): [`networks/base-sepolia/chain.json`](networks/base-sepolia/chain.json); the first, pre-audit Base Sepolia deployment is deprecated and vulnerable. Every chain ID except 31337 (anvil) and 84532 (Base Sepolia) is refused in code; Base mainnet (8453) is allowed only with `COD_ALLOW_MAINNET=8453` and is **not deployed yet**. Launch prep (caps, pause, Safe ownership, fork dry run): [`docs/launch-checklist.md`](docs/launch-checklist.md).
+> **Status:** live on **Base mainnet** (chain 8453) since 2026-12-26, in a soft launch with low limits. **Real funds.** Contracts: [`networks/base/chain.json`](networks/base/chain.json). Sections below that mention Base Sepolia describe the development and test setup.
 
-## Install and test on Base Sepolia (Windows + LM Studio)
+## Install on Base mainnet (Windows + LM Studio)
 
-For testers and collaborators. Test network only: no real money is used. The current Base Sepolia contracts are listed in [`networks/base-sepolia/chain.json`](networks/base-sepolia/chain.json) (escrow `0x448b465AD31E5da375ff4E41578B901b047b19Dd`, governor `0xa5F6D734F15cCE54Ddc3E1bd83D07b6BAFC26830`).
+This repository runs on **Base mainnet (chain 8453) with real USDC and real Base ETH**. Launch limits: 50 USDC per job, 50 USDC per session, 10,000 USDC total in escrow, 100 USDC stake per wallet.
 
-**Get the app.** Use the Windows zip `compute-on-demand-0.2.0-win-x64-<commit>.zip` and its `.sha256` file, which come from the person who invited you. A collaborator with access to this repository can also build the zip from a clone:
+| Contract | Address |
+|---|---|
+| ProviderRegistry | [`0x3b5f14dC16068CD65a17A980AA67e2D32d8d242B`](https://basescan.org/address/0x3b5f14dC16068CD65a17A980AA67e2D32d8d242B) |
+| PeerKeyVerifier | [`0xF068B2b8b8CC0Be2096E9FEd39e0e7002fcaFdb6`](https://basescan.org/address/0xF068B2b8b8CC0Be2096E9FEd39e0e7002fcaFdb6) |
+| Reputation | [`0x851E576A9d9f9C81d19FdDf7cEd7471A03E2397E`](https://basescan.org/address/0x851E576A9d9f9C81d19FdDf7cEd7471A03E2397E) |
+| JobEscrow | [`0xd6b1327f751024B5E3978D4d76773316f0041426`](https://basescan.org/address/0xd6b1327f751024B5E3978D4d76773316f0041426) |
+| VerdictAppeals | [`0x0421040cE246f9Db31A138e288B066d50C12C23a`](https://basescan.org/address/0x0421040cE246f9Db31A138e288B066d50C12C23a) |
+| QualityRatings | [`0xf61F8c4eFDa662e52c0C53a5bcCC4B61f60408b9`](https://basescan.org/address/0xf61F8c4eFDa662e52c0C53a5bcCC4B61f60408b9) |
+| StakeSnapshot | [`0x387f591D5cF4ae66d18e99BE80b033f1044937BE`](https://basescan.org/address/0x387f591D5cF4ae66d18e99BE80b033f1044937BE) |
+| Governor | [`0x5F2b6d74dA00d7d01C4ac77C662700B0A435D650`](https://basescan.org/address/0x5F2b6d74dA00d7d01C4ac77C662700B0A435D650) |
+| ParamRegistry | [`0x13d4EE5fae6a31F3542f91d4c5B0b8B14E1125e4`](https://basescan.org/address/0x13d4EE5fae6a31F3542f91d4c5B0b8B14E1125e4) |
+| ReleaseRegistry | [`0x8F97efce2e60a5d330145B274089253DF138116f`](https://basescan.org/address/0x8F97efce2e60a5d330145B274089253DF138116f) |
+| ReviewerBook | [`0x93Fa8e0329a3AC6eadB153AB311f5a62cB72ACEf`](https://basescan.org/address/0x93Fa8e0329a3AC6eadB153AB311f5a62cB72ACEf) |
+| Timelock | [`0xd5d25718d055dDC7eDeED2448C8Ff8d1e63bb797`](https://basescan.org/address/0xd5d25718d055dDC7eDeED2448C8Ff8d1e63bb797) |
+
+Source code for all 12 is verified on [Sourcify](https://sourcify.dev/) (exact match). The same addresses are in [`networks/base/chain.json`](networks/base/chain.json).
+
+**Get the app.** Build the Windows zip from a clone:
 
 ```bash
 git clone https://github.com/Pinchloaf/compute-on-demand-mainnet.git
-cd compute-on-demand/node && npm ci && cd ..
-node scripts/build-release.mjs        # -> release/compute-on-demand-0.2.0-win-x64.zip (+ .sha256)
+cd compute-on-demand-mainnet/node && npm ci && cd ..
+node scripts/build-release.mjs --mainnet   # -> release/compute-on-demand-0.2.0-win-x64-mainnet.zip (+ .sha256)
 ```
 
 **Install.** Extract the whole zip and double-click `Install-ComputeOnDemand.cmd`. A one-screen setup page opens in the browser: it finds LM Studio, picks Buy and Sell if LM Studio is running (otherwise Buy only), shows the defaults, and you only enter your withdraw address and click Confirm (other options are under "Customize / Advanced"; the owner passphrase is optional and is created on the local approval page at the first later owner change). An AI chat with the compute-on-demand MCP server can also start setup with `setup_begin`, which opens that same local page; the withdraw address is only ever entered there. Then restart LM Studio and switch on the `compute-on-demand` tools in a chat. The full user steps are in [installer/README-INSTALL.txt](installer/README-INSTALL.txt) (also at the top of the zip); how it works is in [docs/easy-install.md](docs/easy-install.md). LM Studio's `mcp.json` is updated by Confirm, so it does not need editing by hand.
 
 **Network.** The public relay is built into the shipped [network.json](network.json): `/dns4/ark-workstation.tail635da0.ts.net/tcp/8443/wss/p2p/12D3KooWNo78qkLcuTMrtD3TzfG8ueMHtwuPaKKiXPEvy37fbEzN` (WebSocket over Tailscale Funnel), with `"lan": false`. Testers on different networks meet through it, and PCs on the same LAN still find each other directly. No relay setup is needed, but trading over the internet works only while the relay's host is online.
 
-**Free test funds (the model can get them itself).** On Base Sepolia the LM Studio model has the `testnet_faucet` tool. Ask it, for example: "Use compute-on-demand: check wallet_balance, and if USDC or ETH is low call testnet_faucet." It asks a free public faucet (no sign-in, no captcha) for 0.05 test USDC and 0.0005 test ETH, once per coin per address per 24 hours; use `wallet: "seller"` for this PC's seller wallet. If that faucet is rate-limited or more is needed, a person can use <https://faucet.circle.com/> (test USDC, choose Base Sepolia) or a Base Sepolia ETH faucet listed at <https://docs.base.org/get-started/get-funds>.
+**Funding (real money).** Send USDC on Base to the buyer wallet address shown by `wallet_balance`, plus a little Base ETH in each wallet for gas. Keep more than you plan to spend, and only hold what you can afford to lose. Mainnet has no faucet.
 
 ## Install in LM Studio (npm / MCP registries, not published yet)
 

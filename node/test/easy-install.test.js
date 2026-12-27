@@ -30,7 +30,7 @@ const tmp = (p) => fs.mkdtempSync(path.join(os.tmpdir(), `cod-easy-${p}-`));
 const { ethers } = await import("ethers");
 const PAYOUT = ethers.getAddress("0x00000000000000000000000000000000da77e400");
 const BEEF = ethers.getAddress("0x00000000000000000000000000000000000be5ef");
-const TIP = "0x90503aa561aAFb274Bf59bDc5b014A406Bf375b3";
+const TIP = "0x6709f4F58B8fA178Ded5195B28068EAb806D1dcB"; // Base mainnet tip recipient (the Safe)
 
 /** Mock LM Studio: mutable loaded-model list, optional API key, OpenAI chat completions. */
 function mockLms({ key = null, models = ["qwen3-4b-instruct"] } = {}) {
@@ -148,10 +148,11 @@ test("LM Studio detection: default ports + typed URL, loaded models only, API ke
 });
 
 // ---------------------------------------------------------------- network / env
-test("network.json: testnet only (mainnet refused even with COD_ALLOW_MAINNET); buyer bootstrap = network list + own seller; seller listens on all interfaces", async () => {
+test("network.json: ships Base mainnet; a network file without the mainnet release channel stays testnet only (even with COD_ALLOW_MAINNET); buyer bootstrap = network list + own seller; seller listens on all interfaces", async () => {
   const { L, data } = homeFor("net");
   const n = P.network(L);
-  assert.equal(n.chainId, 84532);
+  assert.equal(n.chainId, 8453);
+  assert.equal(n.mainnet, true);
   assert.equal(n.lan, false, "public wss relay listed since 2026-12-25: internet mode so NATed PCs reserve a relay slot");
   assert.ok(n.bootstrap.length >= 1 && n.bootstrap.every((a) => /\/wss\/p2p\//.test(a)), "shipped bootstrap is the public wss relay");
   assert.deepEqual(n.relays, n.bootstrap);
@@ -215,7 +216,7 @@ test("wizard: token, Host and Origin checks; page needs the token", async () => 
     assert.match(await page.text(), /Compute on Demand setup/);
     const st = await call("GET", "/api/state");
     assert.equal(st.status, 200);
-    assert.equal(st.body.network.chainId, 84532);
+    assert.equal(st.body.network.chainId, 8453);
     const nonJson = await fetch(`http://127.0.0.1:${w.port}/api/mode`, { method: "POST", headers: { "x-cod-token": w.token, "content-type": "text/plain", origin: `http://127.0.0.1:${w.port}` }, body: "{}" });
     assert.equal(nonJson.status, 415, "no simple cross-site form posts");
   } finally {
@@ -527,7 +528,8 @@ test("installer scripts: npm only with --ignore-scripts, per-user paths, no main
   assert.equal(cmd.length, 1, "the uninstall .cmd is one line: it is deleted while it runs");
   assert.match(rd("Install-ComputeOnDemand.cmd"), /\r\n/, ".cmd files use CRLF");
   const n = JSON.parse(rd("network.json"));
-  assert.equal(n.chainId, 84532);
+  assert.equal(n.chainId, 8453);
+  assert.equal(n.releaseChannel, "mainnet");
   assert.equal(n.lan, false, "public wss relay listed since 2026-12-25");
 });
 

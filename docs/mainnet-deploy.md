@@ -28,6 +28,11 @@ This replaces the 2026-12-03 plan (core contracts owned by the Safe, Safe accept
 - **The 2-of-3 Safe is the veto-only guardian for 12 months and the launch-guard arbiter.** It does not own the
   contracts, so there is **no Safe accept-ownership transaction**.
 - The sentinel (pause / release halt) defaults to the Safe unless `--sentinel` names a hot wallet.
+- **`--tip <address>` is required** (dry run and broadcast): the mainnet tip / slash recipient. It is written into
+  `JobEscrow.tipRecipient()`, `JobEscrow.slashSink()`, `Governor.tip()` and `ReviewerBook.tip()`, and recorded as
+  `tipRecipient` in `networks/base/chain.json`. Post-deploy verification checks all four on-chain slots equal it and
+  that it is not the Base Sepolia testnet tip wallet `0x90503aa561aAFb274Bf59bDc5b014A406Bf375b3`. For launch, `--tip`
+  is the 2-of-3 Safe `0x6709f4F58B8fA178Ded5195B28068EAb806D1dcB`.
 - The real Base sequencer uptime feed is used (`0xBCF85224fc0756B9Fa45aA7892530B47e10b6433`).
 - USDC: native Base USDC `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`.
 
@@ -54,7 +59,7 @@ Limits only gate new money. Payouts, refunds, disputes, unstaking and withdrawal
 
 ```
 cd node
-node scripts/mainnet-deploy.mjs --fork --out /tmp/cod-mainnet-dryrun.json
+node scripts/mainnet-deploy.mjs --fork --safe 0x6709f4F58B8fA178Ded5195B28068EAb806D1dcB --tip 0x6709f4F58B8fA178Ded5195B28068EAb806D1dcB --sentinel 0x1a591198eCe451Dfaf23CF775AE45d60dA1862AE --deployer 0xcBb2B09a3d360953Dd6E37B302771e9D55C583A2 --out /tmp/cod-mainnet-dryrun.json
 ```
 
 It starts `anvil --fork-url https://mainnet.base.org --chain-id 8453` locally, deploys Core + Governance with the launch
@@ -86,19 +91,21 @@ cd node
 export COD_DEPLOYER_KEY=0x…            # fresh deploy-only key; don't put it in a file or in shell history
 export COD_MAINNET_CONFIRM=deploy-base-mainnet
 export COD_ALLOW_MAINNET=8453
-node scripts/mainnet-deploy.mjs --broadcast --rpc https://mainnet.base.org --safe 0xSAFE [--sentinel 0xHOT]
+node scripts/mainnet-deploy.mjs --broadcast --rpc https://mainnet.base.org --safe 0xSAFE --tip 0xTIP [--sentinel 0xHOT]
 unset COD_DEPLOYER_KEY COD_MAINNET_CONFIRM COD_ALLOW_MAINNET
 ```
 
 The script refuses unless **both** `COD_MAINNET_CONFIRM=deploy-base-mainnet` and `COD_ALLOW_MAINNET=8453` are set,
-`networks/base/chain.json` does not exist yet, `--safe` is a deployed Safe with threshold >= 2, the deployer holds
+`networks/base/chain.json` does not exist yet, `--safe` is a deployed Safe with threshold >= 2, `--tip` is a valid
+non-zero address other than the Base Sepolia testnet tip wallet `0x9050…75b3`, the deployer holds
 enough ETH and the sequencer feed answers "up". It writes `networks/base/chain.json` and
 `networks/base/mainnet-verify.json`. There is no `safe-accept-ownership.json`.
 
 ## After the broadcast
 
 1. `cd node && node scripts/mainnet-deploy.mjs --verify` and `node scripts/safe.mjs verify --network base`: both must
-   report OK (ParamRegistry owns the core set, no pending owner, Safe is guardian and arbiter).
+   report OK (ParamRegistry owns the core set, no pending owner, Safe is guardian and arbiter, and all four tip/slash
+   slots equal the `tipRecipient` recorded in `chain.json`).
 2. Verify the 12 contracts on Basescan (Etherscan V2 API key).
 3. Commit `networks/base/chain.json` (never the deployer key). Mainnet nodes need `COD_ALLOW_MAINNET=8453`; the
    reviewed mainnet easy-installer release sets that itself.
