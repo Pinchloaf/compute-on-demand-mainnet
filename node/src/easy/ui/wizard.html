@@ -71,6 +71,13 @@
         <label style="margin:0"><input type="checkbox" id="mSell"> Sell</label>
       </div>
       <label><input type="checkbox" id="idleOnly"> Only sell while I am away from this PC (idle 5+ minutes)</label>
+      <div style="margin-top:12px;padding:10px;border:1px solid #d5dbe3;border-radius:6px">
+        <label style="margin-top:0"><input type="checkbox" id="gamingEnabled"> <b>Gaming PC mode</b> (free VRAM when idle and pause while gaming)</label>
+        <div class="row" style="margin-top:6px;align-items:center">
+          <div style="flex:1"><label style="margin-top:0">Unload models after idle (minutes, 0 = off)</label><input type="number" id="gamingIdleMin" min="0" max="1440" step="1" value="10"></div>
+          <div style="flex:1"><label style="margin-top:18px"><input type="checkbox" id="gamingPause" checked> Pause selling automatically while gaming</label></div>
+        </div>
+      </div>
       <p class="small" style="margin-top:14px" id="capsLabel">Spending limits for your chat (test USDC):</p>
       <div class="row">
         <div style="flex:1"><label>Per day</label><input type="number" id="capDay" step="0.01" min="0"></div>
@@ -202,7 +209,7 @@ function renderSummary() {
   rows.push(["LM Studio", D.lmStudio.detected ? "found at " + esc(D.lmStudio.url) + (D.lmStudio.models.length ? " (loaded: " + D.lmStudio.models.map(esc).join(", ") + ")" : D.lmStudio.authRequired ? " (asks for an API token: add it under Customize / Advanced)" : "") : "not found" + (sell ? " (selling waits until its server runs)" : "")]);
   rows.push(["Mode", esc(modeText({ buy, sell })) + (D.modeAuto && !D.configured ? ' <span class="small">(automatic: buy and sell when LM Studio is running, otherwise buy only)</span>' : "")]);
   if (buy) rows.push(["Your chat can spend", "up to $" + esc($("capDay").value || c.dailySpendCapUsd) + " per day, $" + esc($("capJob").value || c.maxJobUsd) + " per job, $" + esc($("capAllow").value || c.allowanceCapUsd) + " approved for escrow (" + (isMainnet() ? "real USDC" : "test USDC") + ")"]);
-  if (sell) rows.push(["Selling", esc((L.allowedJobTypes || []).join(" + ")) + ", at most " + esc(L.maxConcurrentJobs) + " job at a time, " + esc(L.maxJobsPerDay) + " jobs per day, lowest price " + esc(L.minAskRatio) + "x list price"]);
+  if (sell) rows.push(["Selling", esc((L.allowedJobTypes || []).join(" + ")) + ", at most " + esc(L.maxConcurrentJobs) + " job at a time, " + esc(L.maxJobsPerDay) + " jobs per day, lowest price " + esc(L.minAskRatio) + "x list price" + ($("gamingEnabled").checked ? " · Gaming PC mode on (idle unload " + esc($("gamingIdleMin").value || 10) + "m" + ($("gamingPause").checked ? ", pause while gaming" : "") + ")" : "")]);
   rows.push(["Network", isMainnet() ? "Base mainnet (real USDC and Base ETH)" : "Base Sepolia test network only"]);
   $("summary").innerHTML = rows.map(([a, b]) => "<tr><td>" + a + "</td><td>" + b + "</td></tr>").join("");
 }
@@ -215,6 +222,11 @@ async function load() {
   $("mBuy").checked = !!D.mode.buy; $("mSell").checked = !!D.mode.sell;
   if (D.lmStudio.url) $("lmsUrl").value = D.lmStudio.url;
   $("capDay").value = D.buyerCaps.dailySpendCapUsd; $("capJob").value = D.buyerCaps.maxJobUsd; $("capAllow").value = D.buyerCaps.allowanceCapUsd;
+  if (D.gaming) {
+    $("gamingEnabled").checked = !!D.gaming.enabled;
+    $("gamingIdleMin").value = D.gaming.unloadAfterIdleMin ?? 10;
+    $("gamingPause").checked = D.gaming.pauseWhileGaming !== false;
+  }
   $("autoL").style.display = D.autostartSupported ? "" : "none";
   $("auto").checked = D.autostart !== false;
   $("payout").value = ""; // never prefilled
@@ -228,11 +240,12 @@ async function load() {
   $("existPassBox").style.display = D.ownerPassphraseSet ? "" : "none";
   renderSummary();
 }
-["mBuy", "mSell", "capDay", "capJob", "capAllow"].forEach((id) => $(id).addEventListener("input", renderSummary));
+["mBuy", "mSell", "capDay", "capJob", "capAllow", "gamingEnabled", "gamingIdleMin", "gamingPause"].forEach((id) => $(id).addEventListener("input", renderSummary));
 $("confirm").onclick = async () => {
   msg("msg", "Setting up...", "info"); $("confirm").disabled = true;
   try {
     const body = { buy: $("mBuy").checked, sell: $("mSell").checked, idleOnly: $("idleOnly").checked, autostart: $("auto").checked,
+      gaming: { enabled: $("gamingEnabled").checked, unloadAfterIdleMin: Number($("gamingIdleMin").value || 0), pauseWhileGaming: $("gamingPause").checked },
       caps: { dailySpendCapUsd: $("capDay").value, maxJobUsd: $("capJob").value, allowanceCapUsd: $("capAllow").value } };
     if (!D.payoutSet) body.address = $("payout").value;
     if ($("lmsUrl").value && $("lmsUrl").value !== (D.lmStudio.url || "")) body.lmStudioUrl = $("lmsUrl").value;

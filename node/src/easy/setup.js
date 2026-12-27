@@ -382,6 +382,7 @@ export async function setupDefaults(L, { probeFn, ports } = {}) {
     buyerCaps: wallets(L).buyer.exists() ? wallets(L).buyer.policy().caps : DEFAULT_BUYER_CAPS,
     buyerCapMax: BUYER_CAP_MAX,
     sellerLimits: { allowedJobTypes: lim.allowedJobTypes, maxConcurrentJobs: lim.maxConcurrentJobs, maxJobsPerDay: lim.maxJobsPerDay, minAskRatio: lim.minAskRatio },
+    gaming: SC.gamingStatus(L),
     autostartSupported: process.platform === "win32",
     autostart: s.autostart ?? true,
   };
@@ -450,6 +451,7 @@ export async function confirmSetup(L, b = {}, deps = {}) {
     // caps can be lowered freely; raising before a passphrase exists is still the owner's choice on this local page
     w.buyer.mutatePolicy((p) => ({ ...p, caps: { ...p.caps, ...buyerCaps(b.caps) } }));
   }
+  if (b.gaming && typeof b.gaming === "object") SC.setGaming(L, b.gaming);
   // a passphrase typed under Advanced on a re-run, while none exists yet, becomes the owner passphrase
   if (pass && !ownerHashOf(L) && (w.buyer.exists() || w.seller.exists())) installOwnerPassphrase(L, pass, b.passphrase2);
   // hookup

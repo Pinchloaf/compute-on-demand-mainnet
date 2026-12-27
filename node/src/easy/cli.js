@@ -42,7 +42,8 @@ async function main() {
     case "status": {
       const s = SC.status(L);
       if (has("--json")) return print(s);
-      return print(`Seller: ${s.state}${s.modelsOffered.length ? ` (offering ${s.modelsOffered.join(", ")})` : ""}${s.lastError ? `\nLast error: ${s.lastError}` : ""}${s.note ? `\n${s.note}` : ""}` + (s.updates && s.updates.pending ? "\nUpdate: release v" + s.updates.pendingVersion + " is waiting for the owner (approve or decline it in Start menu > Compute on Demand Setup)." : ""));
+      const gNote = s.gaming && s.gaming.enabled ? `\nGaming mode: ${s.gaming.state}${s.gaming.paused && s.gaming.reason ? ` (${s.gaming.reason})` : ""}${s.gaming.parkedModels && s.gaming.parkedModels.length ? ` · parked: ${s.gaming.parkedModels.join(", ")}` : ""}` : "";
+      return print(`Seller: ${s.state}${s.modelsOffered.length ? ` (offering ${s.modelsOffered.join(", ")})` : ""}${gNote}${s.lastError ? `\nLast error: ${s.lastError}` : ""}${s.note ? `\n${s.note}` : ""}` + (s.updates && s.updates.pending ? "\nUpdate: release v" + s.updates.pendingVersion + " is waiting for the owner (approve or decline it in Start menu > Compute on Demand Setup)." : ""));
     }
     case "start":
       return print(SC.start(L));
@@ -54,6 +55,18 @@ async function main() {
       return print(SC.pause(L, "paused by the owner"));
     case "resume":
       return print(SC.resume(L));
+    case "gaming": {
+      const sub = args[1] || "status";
+      if (sub === "status") return print(SC.gamingStatus(L));
+      if (sub === "off") return print(SC.setGaming(L, { enabled: false }));
+      if (sub === "on") {
+        const idleIdx = args.indexOf("--idle-min");
+        const idleMin = idleIdx >= 0 ? Number(args[idleIdx + 1]) : undefined;
+        const pauseWhileGaming = !has("--no-pause");
+        return print(SC.setGaming(L, { enabled: true, pauseWhileGaming, ...(Number.isFinite(idleMin) ? { unloadAfterIdleMin: idleMin } : {}) }));
+      }
+      throw new Error("usage: cli.js gaming status | on [--idle-min N] [--no-pause] | off");
+    }
     case "connect":
       return print(SU.connectLmStudio(L));
     case "disconnect":
@@ -63,7 +76,7 @@ async function main() {
       return print({ mcpServers: { "compute-on-demand": SU.mcpEntryFor(L) } });
     default:
       print(
-        "usage: cli.js setup | mcp | seller | status [--json] | start | stop | pause | resume | connect | disconnect | mcp-entry"
+        "usage: cli.js setup | mcp | seller | status [--json] | start | stop | pause | resume | gaming [status|on|off] | connect | disconnect | mcp-entry"
       );
       process.exit(cmd ? 1 : 0);
   }

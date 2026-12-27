@@ -297,10 +297,11 @@ async function promptFit({ base, config, model, messages, ctx, label, signal }) 
  * Provider pre-flight for a chat job BEFORE the buyer locks anything (provider reserve request): same message
  * normalisation and model choice as the llm_chat handler, then the context-window check. { ok, message?, tokens }.
  */
-async function preflightLlm(a, { config, caps, signal } = {}) {
+async function preflightLlm(a, { config, caps, signal, localOnly = false } = {}) {
   try {
     // Cluster front: refuse BEFORE the buyer locks anything when a shard is down (the buyer then tries another provider).
-    const ch = await clusterHealth(config);
+    // When localOnly is true (Gaming PC mode, model parked / unloaded), never contact the backend.
+    const ch = localOnly ? null : await clusterHealth(config);
     if (ch && !ch.ok) return { ok: false, message: `this provider's model cluster is unhealthy right now (${ch.reason}); nothing was locked` };
     const messages = [];
     for (const m of (a && a.messages) || []) if (m && typeof m.content === "string" && m.content.length && ["system", "user", "assistant"].includes(m.role)) messages.push({ role: m.role, content: m.content });
@@ -309,9 +310,13 @@ async function preflightLlm(a, { config, caps, signal } = {}) {
     const model = publicModelId(lms, a.model || config.backends.lmstudio.defaultModel || (lms.models || [])[0]);
     const ctx = contextWindow(lms, model);
     const label = lms.server || "LLM server";
-    const fit = await promptFit({ base: checkUrl(config.backends.lmstudio.url, config), config, model, messages, ctx, label, signal });
+    // localOnly (Gaming PC mode, model parked / unloaded): never contact the backend, because a tokenize request can make
+    // some servers load the model again. The byte-based estimate still refuses prompts that clearly cannot fit.
+    const fit = localOnly
+      ? await promptFit({ base: null, config, model, messages, ctx, label: "estimate", signal })
+      : await promptFit({ base: checkUrl(config.backends.lmstudio.url, config), config, model, messages, ctx, label, signal });
     if (fit.ok) {
-      // Cluster front: refuse BEFORE the lock when the measured speed says the job cannot finish inside the time limit
+      // Cluster front: refuse BEFORE the lock when the measured speed says the job cannot finish inside the time limit (pure math, no backend call).
       const cl = CL.clusterConfig(config.backends.lmstudio);
       if (cl) {
         const buyerSet = a.max_tokens != null && a.max_tokens !== "" && Number.isFinite(Number(a.max_tokens));

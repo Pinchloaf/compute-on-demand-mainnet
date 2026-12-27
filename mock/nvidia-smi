@@ -1,4 +1,23 @@
 #!/usr/bin/env node
-// Fake nvidia-smi for demos: Darren's RTX 5070 12GB + RTX 3060 12GB. MOCK_GPU_UTIL sets utilization %.
+// Fake nvidia-smi for demos and tests: Darren's RTX 5070 12GB + RTX 3060 12GB.
+// Env hooks:
+//   MOCK_GPU_UTIL   - GPU utilization % (default 2)
+//   MOCK_GPU_PMON   - raw lines for 'nvidia-smi pmon -c 1 -s m'
+//   MOCK_GPU_APPS   - raw CSV lines for 'nvidia-smi --query-compute-apps=...'
+const args = process.argv.slice(2);
+if (args[0] === "pmon") {
+  if (process.env.MOCK_GPU_PMON) {
+    process.stdout.write(process.env.MOCK_GPU_PMON.endsWith("\n") ? process.env.MOCK_GPU_PMON : process.env.MOCK_GPU_PMON + "\n");
+  } else {
+    process.stdout.write("# gpu        pid  type    fb  ccpm  command\n# Idx          #   C/G    MB    MB  name\n");
+  }
+  process.exit(0);
+}
+if (args.some((a) => a.startsWith("--query-compute-apps"))) {
+  if (process.env.MOCK_GPU_APPS) {
+    process.stdout.write(process.env.MOCK_GPU_APPS.endsWith("\n") ? process.env.MOCK_GPU_APPS : process.env.MOCK_GPU_APPS + "\n");
+  }
+  process.exit(0);
+}
 const u = Number(process.env.MOCK_GPU_UTIL || 2);
 process.stdout.write(`0, NVIDIA GeForce RTX 5070, 12227, 812, ${u}, 576.80\n1, NVIDIA GeForce RTX 3060, 12288, 410, ${u}, 576.80\n`);

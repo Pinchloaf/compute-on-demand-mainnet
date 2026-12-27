@@ -13,6 +13,12 @@ const crypto = require("node:crypto");
 
 const CONSENT_VERSION = "cod-owner-consent-v1";
 const JOB_TYPES = ["generate_image", "upscale_image", "remove_background", "llm_chat", "transcribe_audio", "run_cpu_task"];
+const DEFAULT_GAME_PROCESSES = [
+  "cs2.exe", "valorant.exe", "eldenring.exe", "cyberpunk2077.exe", "gta5.exe",
+  "fortniteclient-win64-shipping.exe", "r5apex.exe", "dota2.exe", "overwatch.exe",
+  "bg3.exe", "bg3_dx11.exe", "starfield.exe", "helldivers2.exe", "league of legends.exe",
+  "obs64.exe", "obs32.exe", "gamescope", "wine64-preloader",
+];
 
 function home(env = process.env) {
   if (env.COD_WORKER_HOME) return env.COD_WORKER_HOME;
@@ -106,6 +112,22 @@ function defaultConfig() {
       lmstudio: { enabled: true, url: "http://127.0.0.1:1234", defaultModel: "", defaultMaxTokens: 2048 },
       whisper: { enabled: false, url: "http://127.0.0.1:8000", model: "whisper-1" },
     },
+    gaming: {
+      enabled: false,
+      unloadAfterIdleMin: 10,
+      pauseWhileGaming: true,
+      pollIntervalSec: 5,
+      detectHits: 2,
+      resumeCooldownSec: 120,
+      gpuUtilThresholdPct: 35,
+      vramOtherProcessMb: 512,
+      reloadBudgetSec: 45,
+      gameProcesses: DEFAULT_GAME_PROCESSES,
+      unloadComfyUi: false,
+      managedLlamaServer: false,
+      unloadCommand: "",
+      reloadCommand: "",
+    },
   };
 }
 // Audit t346 #2: the hub gets the account key, the provider token and (for owner actions) the owner passphrase. It must be
@@ -137,7 +159,7 @@ function loadConfig(env) {
   const c = read("config.json", null, env);
   if (!c) return defaultConfig();
   const d = defaultConfig();
-  return { ...d, ...c, backends: { comfyui: { ...d.backends.comfyui, ...(c.backends || {}).comfyui }, lmstudio: { ...d.backends.lmstudio, ...(c.backends || {}).lmstudio }, whisper: { ...d.backends.whisper, ...(c.backends || {}).whisper } } };
+  return { ...d, ...c, backends: { comfyui: { ...d.backends.comfyui, ...(c.backends || {}).comfyui }, lmstudio: { ...d.backends.lmstudio, ...(c.backends || {}).lmstudio }, whisper: { ...d.backends.whisper, ...(c.backends || {}).whisper } }, gaming: { ...d.gaming, ...(c.gaming || {}) } };
 }
 
 function defaultLimits() {
@@ -284,6 +306,6 @@ function effectivePolicy(env) {
 }
 
 module.exports = {
-  CONSENT_VERSION, JOB_TYPES, home, file, read, write, defaultConfig, loadConfig, defaultLimits, defaultSpendCaps,
+  CONSENT_VERSION, JOB_TYPES, DEFAULT_GAME_PROCESSES, home, file, read, write, defaultConfig, loadConfig, defaultLimits, defaultSpendCaps,
   hashOwnerSecret, verifyOwnerSecret, checkOwnerSecret, ownerGuardLocked, OS, lockHome, aclHooks, sanitizeLimits, sanitizeSpend, effectivePolicy, requireLimits, checkHubUrl, hubBase,
 };

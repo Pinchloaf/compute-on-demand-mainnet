@@ -48,6 +48,8 @@ export function createWizard({ env = process.env, deps = {} } = {}) {
     },
     "POST /api/seller/start": () => SC.start(L, deps.spawnFn ? { spawnFn: deps.spawnFn } : {}),
     "GET /api/seller/status": () => SC.status(L),
+    "GET /api/gaming": () => SC.gamingStatus(L),
+    "POST /api/gaming": (b) => SC.setGaming(L, b || {}),
     "POST /api/owner/payout": (b) => SU.ownerSetPayout(L, { address: b.address, passphrase: b.passphrase }),
     "POST /api/owner/caps": (b) => SU.ownerSetBuyerCaps(L, b),
     "GET /api/defaults": () => SU.setupDefaults(L, { probeFn: deps.probeFn, ports: deps.ports }),
