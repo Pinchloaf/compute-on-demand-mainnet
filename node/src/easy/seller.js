@@ -6,14 +6,16 @@
 //   - exits cleanly when the owner stops it (control.json "stopped": true), and stays off until started again.
 import fs from "node:fs";
 import net from "node:net";
-import { C, BK } from "../shared.js";
+import { C, BK, GM } from "../shared.js";
 import { layout, network, sellerEnv, settings, saveSettings, ensureSellerPeerKey } from "./paths.js";
 import { control, runningPid, writeStatus } from "./seller-control.js";
 
 export const REPROBE_MS = Number(process.env.COD_EASY_REPROBE_MS) > 0 ? Number(process.env.COD_EASY_REPROBE_MS) : 30000;
 
-export function modelSet(probe) {
-  return probe && probe.ok ? [...(probe.models || [])].sort() : [];
+export function modelSet(probe, parked = []) {
+  const s = new Set(probe && probe.ok ? probe.models || [] : []);
+  for (const m of parked || []) if (m && (m.publicId || typeof m === "string")) s.add(typeof m === "string" ? m : m.publicId);
+  return [...s].sort();
 }
 export function modelsChanged(a, b) {
   return JSON.stringify(a || []) !== JSON.stringify(b || []);
@@ -25,14 +27,15 @@ export function modelsChanged(a, b) {
  * scheduled announce, which can be minutes away on a busy network).
  */
 export class Reprober {
-  constructor({ probe, announce, onStatus = () => {}, log = () => {}, everyMs = REPROBE_MS }) {
-    Object.assign(this, { probe, announce, onStatus, log, everyMs });
+  constructor({ probe, announce, onStatus = () => {}, log = () => {}, everyMs = REPROBE_MS, getParked = () => [] }) {
+    Object.assign(this, { probe, announce, onStatus, log, everyMs, getParked });
     this.models = null;
     this.timer = null;
   }
   async tick() {
     const r = await this.probe().catch((e) => ({ ok: false, reason: e.message }));
-    const now = modelSet(r);
+    const parked = this.getParked ? this.getParked() : [];
+    const now = modelSet(r, parked);
     const changed = this.models !== null && modelsChanged(this.models, now);
     const first = this.models === null;
     this.models = now;
@@ -149,7 +152,7 @@ async function serve(L, netCfg, s, env, log, status) {
   }
   status({ state: "earning", wallet: summary.wallet, peerId: summary.peerId, error: null, startedAt: new Date().toISOString() });
   log(`[seller] earning: wallet ${summary.wallet}, peer ${summary.peerId}, listening ${senv.COD_LISTEN}`);
-  const rp = new Reprober({ probe, announce: () => rt._provider.announce(), onStatus: status, log });
+  const rp = new Reprober({ probe, announce: () => rt._provider.announce(), onStatus: status, log, getParked: () => (GM.readGamingState(senv) || {}).parkedModels || [] });
   await rp.start();
   // governance releases: look for a newer endorsed release in the background; the owner decides on the setup page
   const { startUpdateChecks } = await import("./updates.js");

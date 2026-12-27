@@ -3,6 +3,7 @@
 // allowed jobs against local backends, upload results. Owner limits are checked
 // before every poll.
 const C = require("./config.cjs");
+const GM = require("./gaming-mode.cjs");
 const HW = require("./hardware.cjs");
 const BK = require("./backends.cjs");
 const { runJob } = require("./jobs.cjs");
@@ -70,6 +71,8 @@ class Worker {
     const freeSlots = policy.maxConcurrentJobs - this.running.size;
     const base = { policy, caps, freeSlots };
     if (control.paused) return { ...base, accepting: false, reason: "paused" + (control.reason ? `: ${control.reason}` : "") };
+    const gs = GM.readGamingState(this.env);
+    if (gs && gs.enabled && gs.paused) return { ...base, accepting: false, reason: "paused (gaming mode" + (gs.reason ? `: ${gs.reason}` : "") + ")" };
     if (!inHours(policy.activeHours)) return { ...base, accepting: false, reason: `outside active hours ${policy.activeHours}` };
     // jobs this PC ran through the decentralized node today (worker/lib/admission.cjs) count too
     const node = C.read("admission-state.json", {}, this.env) || {};
