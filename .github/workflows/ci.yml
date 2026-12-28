@@ -27,8 +27,23 @@ jobs:
         with:
           node-version: 22
       - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: v1.10.1
       - run: npm ci --ignore-scripts
         working-directory: node
+      # Chain tests deploy from contracts/artifacts (gitignored). Without this build, deployAll throws,
+      # anvil is killed, and a leftover JsonRpcProvider retries forever so the job never exits.
+      - run: forge build
+        working-directory: contracts
+      - name: pinned sandbox toolchain (hunter / reviewer tests)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap
+          mkdir -p "$HOME/.solc-select/artifacts/solc-0.8.28"
+          solc_src="$(find "$HOME/.svm" "$HOME/.local/share/svm" -type f -name 'solc-0.8.28' 2>/dev/null | head -n1)"
+          test -n "$solc_src"
+          cp "$solc_src" "$HOME/.solc-select/artifacts/solc-0.8.28/solc-0.8.28"
+          chmod +x "$HOME/.solc-select/artifacts/solc-0.8.28/solc-0.8.28"
       - run: npm test
         working-directory: node
   supply-chain:
@@ -80,10 +95,14 @@ jobs:
         run: node scripts/security/image-digests.mjs
         # upstream rebuilds tags often: drift fails the weekly run only, a push just shows it
         continue-on-error: ${{ github.event_name != 'schedule' }}
+      # Official node:22-bookworm-slim OS packages can be current while bundled npm still has HIGH/CRITICAL CVEs.
+      # Rebuild the pinned digest with apt upgrade + patched npm/tar, then scan that image.
+      - name: build patched Node session image
+        run: docker build -t cod-node-session:ci -f docker/node-session.Dockerfile .
       # trivy-action tags < 0.35.0 were hijacked on 2026-03-19 (GHSA-69fq-xp46-6x23); this commit is v0.36.0, published after it
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+          image-ref: cod-node-session:ci
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: "1"

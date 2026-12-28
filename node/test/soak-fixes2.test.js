@@ -51,9 +51,15 @@ test("#20 Runtime starts the libp2p node and the buyer ONCE even when several to
 
 test("#20 ensureTopicPeers: re-dials the bootstrap nodes and re-announces our subscription until a subscriber shows up", async () => {
   const c = Object.create(CodNode.prototype);
+  c._waiters = new Set();
+  c.stopped = false;
   let subscribers = 0, dials = 0, unsub = 0, sub = 0;
   const ps = { getSubscribers: () => Array(subscribers), unsubscribe: () => { unsub++; }, subscribe: () => { sub++; if (unsub >= 2) subscribers = 1; } };
   c.node = { services: { pubsub: ps }, getPeers: () => ["peer"], dial: async () => { dials++; } };
+  c.dial = async () => { dials++; };
+  c.redialNow = async () => {};
+  c.healPubsub = async () => [];
+  c.ensureConnected = async () => {};
   c.opts = { bootstrap: ["/ip4/127.0.0.1/tcp/4001/p2p/12D3KooWQg2rvH5eZXGpDC179PN5WTNPwoWoBgn9XK6gGwpayRWP"] };
   assert.equal(await c.ensureTopicPeers("t", 5000, 100), true);
   assert.ok(dials >= 2 && unsub >= 2 && sub >= 2, `redialed (${dials}) and re-subscribed (${sub})`);

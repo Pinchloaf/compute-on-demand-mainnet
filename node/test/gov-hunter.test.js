@@ -6,12 +6,22 @@ import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import { existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { ethers } from "ethers";
 import * as H from "../src/gov/hunter.js";
 import { ALL_PASS, BIT } from "../src/gov/reviewer.js";
 import { govClassify } from "../src/gov/tools.js";
+import { DEFAULT_FORGE, DEFAULT_SOLC, PINNED, toolchainVersions } from "../src/gov/sandbox.js";
 
-const FORGE = path.join(os.homedir(), ".foundry/bin/forge");
+const HUNTER_SANDBOX = (() => {
+  try {
+    execFileSync("bwrap", ["--version"]);
+    if (!existsSync(DEFAULT_FORGE) || !existsSync(DEFAULT_SOLC)) return "pinned forge/solc not installed";
+    const v = toolchainVersions();
+    if (v.forge !== PINNED.forge || v.solc !== PINNED.solc) return "toolchain not pinned: forge " + v.forge + " / solc " + v.solc;
+    return false;
+  } catch { return "bwrap / pinned forge not installed"; }
+})();
 const BUGGY = "pragma solidity ^0.8.24;\ncontract Vault { mapping(address=>uint) public bal; uint public total; function put() external payable { bal[msg.sender]+=msg.value; total+=msg.value; }\n function out() external { uint a=bal[msg.sender]; bal[msg.sender]=0; total-=a; (bool ok,)=msg.sender.call{value:a + a/1000}(\"\"); require(ok); } }\n";
 const GOOD = BUGGY.replace("a + a/1000", "a");
 const TEST = "pragma solidity ^0.8.24;\nimport {Vault} from \"../../src/Vault.sol\";\ncontract HunterProof { receive() external payable {}\n function test_vaultStaysSolvent() public { Vault v = new Vault(); Vault w = new Vault(); w; v.put{value: 1000 ether}(); v.out(); assert(address(v).balance >= v.total()); }\n}\n";
@@ -94,7 +104,7 @@ test("approval gate: hunt_submit always asks the owner page, hunt_search is loca
   assert.equal(await govClassify(gate, "governance_hunt_search", { proposal_id: "0xabc" }), null);
 });
 
-test("real forge: a subtle leak (a/1000 extra on withdraw) is a proof; the current code passes it", { skip: !existsSync(FORGE) && "forge not installed", timeout: 600000 }, async () => {
+test("real forge: a subtle leak (a/1000 extra on withdraw) is a proof; the current code passes it", { skip: HUNTER_SANDBOX, timeout: 600000 }, async () => {
   const cur = tree(GOOD), prop = tree(BUGGY);
   assert.match(H.sourceDiff(cur, prop), /a\/1000/);
   const ev = await H.evaluate({ proposalId: "0xfeed", source: TEST, currentDir: cur, proposedDir: prop });

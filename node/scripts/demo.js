@@ -2,6 +2,7 @@
 // Fully decentralized end-to-end demo: local anvil chain + mock USDC, several libp2p nodes,
 // no hub. Mock AI backends and a mock container runtime (nothing executes on this machine).
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { spawn, execFileSync } from "node:child_process";
@@ -39,6 +40,14 @@ async function shutdown() {
 process.on("SIGINT", () => shutdown().then(() => process.exit(130)));
 process.on("SIGTERM", () => shutdown().then(() => process.exit(143)));
 
+async function freePort() {
+  const s = net.createServer();
+  await new Promise((r) => s.listen(0, "127.0.0.1", r));
+  const p = s.address().port;
+  await new Promise((r) => s.close(r));
+  return p;
+}
+
 async function waitFor(fn, ms = 15000, step = 250) {
   const end = Date.now() + ms;
   for (;;) {
@@ -54,7 +63,7 @@ async function main() {
   // ---------------------------------------------------------------- chain
   section("Chain: local anvil, contracts, mock USDC");
   if (!["JobEscrow", "QualityRatings"].every((n) => fs.existsSync(path.join(CONTRACTS_DIR, "artifacts", `${n}.sol`, `${n}.json`)))) execFileSync(path.join(FOUNDRY, process.platform === "win32" ? "forge.exe" : "forge"), ["build"], { cwd: CONTRACTS_DIR, stdio: "ignore" });
-  const port = 18545 + Math.floor(Math.random() * 1000);
+  const port = await freePort();
   const anvil = spawn(path.join(FOUNDRY, process.platform === "win32" ? "anvil.exe" : "anvil"), ["--port", String(port), "--silent", "--chain-id", "31337"], { stdio: "ignore" });
   cleanup.push(() => anvil.kill());
   const rpc = `http://127.0.0.1:${port}`;
@@ -152,8 +161,13 @@ async function main() {
   ok(buyer.offers.size >= 3, `gossipsub offers received from ${buyer.offers.size} peers on /cod/offers/1 (wallet-signed, peer-bound)`);
   const gpu = await waitFor(async () => { const g = await buyer.discover("/cod/gpu/8gb"); return g.length ? g : null; }, 15000);
   ok(gpu.length === 1 && gpu[0].wallet === W1.address && gpu[0].trusted, `DHT lookup /cod/gpu/8gb -> darren-pc only (stake $${gpu[0].stakeUsd}, trusted, score ${gpu[0].score})`);
-  const cpuAll = await buyer.discover("/cod/cpu"), cpuTrusted = await buyer.discover("/cod/cpu", { trustedOnly: true });
-  ok(cpuAll.length === 1 && !cpuAll[0].trusted && cpuTrusted.length === 0, "discover /cod/cpu -> nat-box (trusted: false); with trusted_only -> none");
+  const cpuAll = await waitFor(async () => {
+    await n3.prov.announce().catch(() => {});
+    const c = await buyer.discover("/cod/cpu");
+    const trusted = await buyer.discover("/cod/cpu", { trustedOnly: true });
+    return c.length === 1 && !c[0].trusted && trusted.length === 0 ? { c, trusted } : null;
+  }, 60000);
+  ok(cpuAll && cpuAll.c.length === 1 && !cpuAll.c[0].trusted && cpuAll.trusted.length === 0, "discover /cod/cpu -> nat-box (trusted: false); with trusted_only -> none; got " + JSON.stringify(cpuAll && { all: cpuAll.c.map((p) => ({ wallet: p.wallet, trusted: p.trusted, peerId: p.peerId })), trusted: cpuAll.trusted.length }));
   const llm = await buyer.discover("/cod/llm");
   const raw = await bp2p.findProviders("/cod/llm");
   ok(llm.length === 2 && raw.length === 3, `DHT lookup /cod/llm -> ${raw.length} provider records, ${llm.length} on-chain-registered (unregistered Sybil peer dropped)`);
@@ -236,7 +250,11 @@ async function main() {
   section("Relay path: CPU job to a worker reachable only through the relay");
   const fallback = buyer.undisputableFallbackUsd;
   buyer.undisputableFallbackUsd = 0; // launch L-12: without the sub-cent fallback the buyer gets the explicit reason
-  const cpuD = await buyer.runJob("run_cpu_task", { task: "sha256", input: "decentralized" }, { capability: "/cod/cpu", ttlSec: 4, collectMs: 1500 });
+  let cpuD;
+  for (let i = 0; i < 3; i++) {
+    cpuD = await buyer.runJob("run_cpu_task", { task: "sha256", input: "decentralized" }, { capability: "/cod/cpu", ttlSec: 8, collectMs: 3000 });
+    if (cpuD.status === "unfilled" && cpuD.noDeposit) break;
+  }
   buyer.undisputableFallbackUsd = fallback;
   ok(cpuD.status === "unfilled" && cpuD.noDeposit, "default bids are disputable: nat-box (no deposit) answers no_deposit -> unfilled with that reason, nothing locked");
   const cpu = await buyer.runJob("run_cpu_task", { task: "sha256", input: "decentralized" }, { capability: "/cod/cpu", disputable: false });

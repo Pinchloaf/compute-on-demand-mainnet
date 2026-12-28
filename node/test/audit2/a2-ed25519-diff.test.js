@@ -27,9 +27,13 @@ const nodeVerify = (pub, msg, sig) => {
 test("A2 Ed25519 differential: PeerKeyVerifier vs OpenSSL", { skip: NEEDS_CHAIN, timeout: 300e3 }, async () => {
   const port = 19600 + Math.floor(Math.random() * 300);
   const anvil = spawn(ANVIL, ["--port", String(port), "--silent"], { stdio: "ignore" });
-  const prov = new ethers.JsonRpcProvider("http://127.0.0.1:" + port);
+  const url = "http://127.0.0.1:" + port;
+  const prov = new ethers.JsonRpcProvider(url, 31337, { staticNetwork: true });
   try {
-    for (let i = 0; i < 50; i++) { try { await prov.getBlockNumber(); break; } catch { await new Promise((r) => setTimeout(r, 200)); } }
+    for (let i = 0; i < 50; i++) {
+      if (await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' }).then((r) => r.ok).catch(() => false)) break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
     const signer = await prov.getSigner(0);
     const a = artifact("PeerKeyVerifier");
     const c = await (await new ethers.ContractFactory(a.abi, a.bytecode.object ?? a.bytecode, signer).deploy()).waitForDeployment();

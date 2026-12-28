@@ -16,8 +16,11 @@ async function env() {
   const port = 27545 + Math.floor(Math.random() * 1000);
   const anvil = spawn(ANVIL, ["--port", String(port), "--silent"], { stdio: "ignore" });
   const url = "http://127.0.0.1:" + port;
-  const chain = new ethers.JsonRpcProvider(url, undefined, { pollingInterval: 100, cacheTimeout: -1 });
-  for (let i = 0; i < 50; i++) { try { await chain.getBlockNumber(); break; } catch { await new Promise((r) => setTimeout(r, 200)); } }
+  for (let i = 0; i < 50; i++) {
+    if (await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' }).then((r) => r.ok).catch(() => false)) break;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  const chain = new ethers.JsonRpcProvider(url, 31337, { staticNetwork: true, pollingInterval: 100, cacheTimeout: -1 });
   const dep = await chain.getSigner(0);
   const cfg = { chainId: 31337, rpcUrl: url, ...(await deployAll(dep, { verifierStakeUsdc: 0.5, verifierMinAgeSec: 0, providerDisputeStakeUsdc: 0.5, ratings: null })) };
   const c0 = contracts(cfg, dep);
@@ -94,6 +97,7 @@ test("C-05: third-party nodes complete a pending verifier draw; a stale draw is 
     assert.ok(k2.drawKeeper && k2.drawKeeper.stats.stale >= 1, "keeper reported the stale draw");
   } finally {
     delete process.env.COD_KEEPER_JITTER;
+    try { E.chain.destroy(); } catch {}
     E.anvil.kill();
   }
 });
@@ -140,6 +144,7 @@ test("V-05: the buyer's dispute keeper appeals a 'provider correct' verdict on a
     assert.equal(Number((await E.c0.appeals.rounds(id2)).state), 0, "no auto-appeal for a subjective challenge");
     assert.ok(out && out.jobId);
   } finally {
+    try { E.chain.destroy(); } catch {}
     E.anvil.kill();
   }
 });
@@ -192,6 +197,7 @@ test("C-17 / W-03: no release against a commitment a second RPC does not show, o
     assert.equal((await b2.jobStateChecked(String(id2), real, { waitSec: 0 })).ok, true, "final after 3 blocks");
   } finally {
     delete process.env.COD_FINALITY_WAIT_SEC;
+    try { E.chain.destroy(); } catch {}
     E.anvil.kill();
   }
 });
@@ -233,6 +239,7 @@ test("V-02: results of non-disputable jobs are audited; junk is not released and
     assert.equal(o4.status, "Committed");
     assert.equal(o4.audit && o4.audit.ok, false);
   } finally {
+    try { E.chain.destroy(); } catch {}
     E.anvil.kill();
   }
 });

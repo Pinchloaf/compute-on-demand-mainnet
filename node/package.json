@@ -42,7 +42,7 @@
   },
   "scripts": {
     "demo": "node scripts/demo.js",
-    "test": "node --test test/*.test.js",
+    "test": "node --test --test-concurrency=1 test/*.test.js",
     "test:redteam": "node --test test/redteam/*.test.js",
     "contracts:build": "cd ../contracts && forge build && cd ../node && npm run abi",
     "abi": "node -e \"for (const n of ['MockUSDC','ProviderRegistry','Reputation','JobEscrow','QualityRatings','VerdictAppeals','Governor','Timelock','ParamRegistry','ReleaseRegistry','ReviewerBook','StakeSnapshot','JobEscrowV2','PeerKeyVerifier']) require('fs').writeFileSync('abi/'+n+'.json', JSON.stringify({ abi: require('../contracts/artifacts/'+n+'.sol/'+n+'.json').abi }, null, 1) + '\\n')\"",

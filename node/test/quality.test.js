@@ -99,9 +99,14 @@ test("on-chain: paid buyer rates once (direct and gasless via relayer); unpaid /
   const { Relayer, GasRouter } = await import("../src/gas.js");
   const port = 24545 + Math.floor(Math.random() * 1000);
   const anvil = spawn(ANVIL, ["--port", String(port), "--silent"], { stdio: "ignore" });
+  const url = `http://127.0.0.1:${port}`;
+  let chain;
   try {
-    const chain = new ethers.JsonRpcProvider(`http://127.0.0.1:${port}`, undefined, { pollingInterval: 100, cacheTimeout: -1 });
-    for (let i = 0; i < 50; i++) { try { await chain.getBlockNumber(); break; } catch { await new Promise((r) => setTimeout(r, 200)); } }
+    for (let i = 0; i < 50; i++) {
+      if (await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' }).then((r) => r.ok).catch(() => false)) break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    chain = new ethers.JsonRpcProvider(url, 31337, { staticNetwork: true, pollingInterval: 100, cacheTimeout: -1 });
     const dep = await chain.getSigner(0);
     const cfg = { chainId: 31337, ...(await deployAll(dep, { ratings: { minRatedUsdc: 0.01, maxWeightPerJobUsdc: 1, maxWeightPerBuyerUsdc: 3, diversityMinStakeUsdc: 0 } })) };
     assert.ok(ethers.isAddress(cfg.ratings), "ratings deployed with the rest");
@@ -171,6 +176,7 @@ test("on-chain: paid buyer rates once (direct and gasless via relayer); unpaid /
     const { ranked } = rankAccepts([{ peerId: "g", wallet: good.address, priceUsd: 0.0011 }, { peerId: "b", wallet: bad.address, priceUsd: 0.001 }], { qualityOf: (w) => buyer.quality.cached(w) });
     assert.equal(ranked[0].peerId, "g", "better-rated provider wins at a slightly higher price");
   } finally {
+    try { chain && chain.destroy(); } catch {}
     anvil.kill();
   }
 });

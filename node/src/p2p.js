@@ -926,8 +926,8 @@ export class CodNode {
       // stopped the node while this wait was still running kept the process alive until timeoutMs ran out.
       await new Promise((resolve) => {
         const w = { resolve, t: null };
-        w.t = setTimeout(() => { this._waiters.delete(w); resolve(); }, 250);
-        this._waiters.add(w);
+        w.t = setTimeout(() => { this._waiters?.delete(w); resolve(); }, 250);
+        (this._waiters ??= new Set()).add(w);
       });
     }
     return !this.stopped && ps.getSubscribers(topic).length > 0;
