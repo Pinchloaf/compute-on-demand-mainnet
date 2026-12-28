@@ -37,8 +37,9 @@ import { createRequire } from "node:module";
 const EGRESS = createRequire(import.meta.url)("../../worker/lib/egress-proxy.cjs");
 import { uPnPNAT } from "@libp2p/upnp-nat";
 import { autoNATv2 } from "@libp2p/autonat-v2";
-import { relayNetConfig, gatedRelayServer, RelayNet, openPeerstore, knownPeers, PUBLIC_LIBP2P_BOOTSTRAP, isPublicAddr } from "./relaynet.js";
+import { relayNetConfig, gatedRelayServer, RelayNet, openPeerstore, knownPeers, PUBLIC_LIBP2P_BOOTSTRAP, isPublicAddr, HopRateLimiter } from "./relaynet.js";
 import { SeedService, seedConfig } from "./seeds.js";
+import { startRelayHealthWriter } from "./relay-health.js";
 
 export const DHT_PROTOCOL = "/cod/kad/1.0.0";
 export const TOPICS = { offers: "/cod/offers/1", avail: "/cod/avail/1", prices: "/cod/prices/1", market: "/cod/market/1" };
@@ -440,7 +441,7 @@ export async function createCodNode(o = {}) {
   // long LLM jobs between two NAT'd peers (js-libp2p TCP hole punching rarely succeeds, so the relay is the path).
   if (o.relay) services.relay = circuitRelayServer({ reservations: { maxReservations: 128, defaultDataLimit: RELAY_DATA_LIMIT, defaultDurationLimit: RELAY_DURATION_LIMIT_MS } });
   // every other node: relay server that switches itself on once the node is confirmed public (home-PC caps)
-  else if (rn.autoRelayServer) services.relay = gatedRelayServer({ maxInboundHopStreams: rn.maxHopStreams, maxOutboundStopStreams: rn.maxRelayedConns, reservations: { maxReservations: rn.maxReservations, defaultDataLimit: RELAY_DATA_LIMIT, defaultDurationLimit: RELAY_DURATION_LIMIT_MS } });
+  else if (rn.autoRelayServer) services.relay = gatedRelayServer({ maxInboundHopStreams: rn.maxHopStreams, maxOutboundStopStreams: rn.maxRelayedConns, reservations: { maxReservations: rn.maxReservations, defaultDataLimit: RELAY_DATA_LIMIT, defaultDurationLimit: RELAY_DURATION_LIMIT_MS } }, { hopLimiter: rn.peerHopsPerMin > 0 ? new HopRateLimiter({ burst: rn.peerHopBurst, perMinute: rn.peerHopsPerMin }) : null });
   const peerDiscovery = [];
   if (o.bootstrap && o.bootstrap.length) peerDiscovery.push(bootstrap({ list: o.bootstrap, timeout: 200 }));
   if (o.mdns !== false) peerDiscovery.push(mdns({ interval: 2000, serviceTag: "cod.local" }));
@@ -503,6 +504,8 @@ export async function createCodNode(o = {}) {
   // o.seeds === false turns it off; o.seeds overrides the env settings (mirrors, keys, onchainFn, advertise, ...).
   if (o.seeds !== false) cod.seeds = await new SeedService(cod, { ...seedConfig(), home: o.home, lan: !!o.lan, log: o.log, ...(o.seeds || {}) }).start();
   cod.keepConnected();
+  // Relay & network health snapshot for the local hub dashboard (COD_NODE_HOME/relay-health.json)
+  if (o.home) cod.stopRelayHealth = startRelayHealthWriter(cod, o.home, { log: o.log || (() => {}) });
   return cod;
 }
 
@@ -599,6 +602,7 @@ export class CodNode {
     this.stopRedial();
     this.relayNet?.stop();
     this.seeds?.stop();
+    this.stopRelayHealth?.();
     await this.node.stop();
     await this.opts.datastore?.close?.().catch?.(() => {});
   }
@@ -797,32 +801,46 @@ export class CodNode {
   }
   async _ensureConnected() {
     if (this.node.getPeers().length) return "connected";
-    for (const a of this.opts.bootstrap || []) await this.dial(a, 10000).catch(() => {});
-    if (this.node.getPeers().length) {
-      const boot = new Set((this.opts.bootstrap || []).map((a) => String(a).split("/p2p/").pop()));
-      return this.node.getPeers().some((p) => boot.has(p.toString())) ? "bootstrap" : "connected";
-    }
+    // Self-sustaining join order: the local verified peer / seed cache first, then on-chain ProviderRegistry seeds
+    // (+ signed mirror list) alongside the shipped bootstrap list, which is kept as a fallback seed. A dead or
+    // unreachable hardcoded bootstrap therefore never delays or blocks joining through discovered peers.
     if (this.opts.datastore) {
-      for (const p of await knownPeers(this.node, 20, { lan: !!this.opts.lan })) {
-        await this.node.dial(p.id, { signal: AbortSignal.timeout(8000) }).catch(() => {});
-        if (this.node.getPeers().length >= 3) break;
-      }
+      const known = await knownPeers(this.node, 20, { lan: !!this.opts.lan });
+      await this.dialPool(known.map((p) => () => this.node.dial(p.id, { signal: AbortSignal.timeout(8000) })), 4, 3);
       if (this.node.getPeers().length) return "peerstore";
     }
     if (this.seeds) {
-      // seeds learned earlier (peer exchange / an earlier signed list) that the peer store pruned or never had
-      for (const s of this.seeds.book.dialable({ allow: new Set(this.opts.lan ? ["public", "lan", "local"] : ["public"]) }).slice(0, 20)) {
-        for (const a of s.addrs) { try { await this.dial(a, 8000); break; } catch {} }
-        if (this.node.getPeers().length >= 3) break;
-      }
+      // seeds learned earlier (peer exchange / an earlier signed list) that the peer store pruned or never had;
+      // validated before dialing, pruned from the cache after repeated failures
+      await this.seeds.dialSeeds(this.seeds.cachedSeeds(), { want: 3, prune: true });
       if (this.node.getPeers().length) return "seed-cache";
-      if (this.seedsConfigured() && (await this.seeds.joinViaExternal().catch(() => 0)) > 0) return "seed-list";
+    }
+    const bootDials = async () => {
+      for (const a of this.opts.bootstrap || []) {
+        if (this.node.getPeers().length >= 3) break;
+        await this.dial(a, 10000).catch(() => {});
+      }
+    };
+    const external = this.seeds && this.seedsConfigured() ? this.seeds.joinViaExternal().catch(() => 0) : Promise.resolve(0);
+    await Promise.all([bootDials(), external]);
+    if (this.node.getPeers().length) {
+      const boot = new Set((this.opts.bootstrap || []).map((a) => String(a).split("/p2p/").pop()));
+      if (this.node.getPeers().some((p) => boot.has(p.toString()))) return "bootstrap";
+      return this.seeds && this.seedsConfigured() ? "seed-list" : "connected";
     }
     if ((this.opts.relayNetCfg || {}).publicBootstrap && !this.opts.lan) {
       for (const a of PUBLIC_LIBP2P_BOOTSTRAP) await this.dial(a, 10000).catch(() => {});
       if (this.node.getPeers().length) return "public-libp2p";
     }
     return "none";
+  }
+  /** Run dial tasks with bounded concurrency until `want` peers are connected. */
+  async dialPool(tasks, concurrency = 4, want = 3) {
+    const q = [...tasks];
+    const worker = async () => {
+      while (q.length && this.node.getPeers().length < want) await q.shift()().catch(() => {});
+    };
+    await Promise.all(Array.from({ length: Math.min(Math.max(1, concurrency), Math.max(1, q.length)) }, worker));
   }
   async dial(addr, timeoutMs) {
     return this.node.dial(typeof addr === "string" ? multiaddr(addr) : addr, timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : undefined);

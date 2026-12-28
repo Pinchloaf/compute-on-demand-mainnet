@@ -46,6 +46,8 @@ export function nodeConfig(env = process.env) {
     listen: list(env.COD_LISTEN) || c.listen || ["/ip4/0.0.0.0/tcp/4001"],
     announce: list(env.COD_ANNOUNCE) || c.announce || [],
     relay: env.COD_RELAY_SERVER === "1" || !!c.relay,
+    // node.json "autoRelay": false = never turn this host into a circuit relay automatically (--no-auto-relay / COD_AUTO_RELAY=0 do the same)
+    ...(c.autoRelay === false ? { relayNet: { autoRelayServer: false } } : {}),
     mdns: c.mdns !== false,
     lan: env.COD_LAN === "1" || !!c.lan,
   };
@@ -110,7 +112,9 @@ export class Runtime {
     if (this.env.COD_SEED_ONCHAIN_READ === "0") return [];
     try {
       const chain = await this.chain();
-      return await readOnchainSeeds(contracts(this.cfg, chain).registry);
+      // LAN-only networks (lan: true) may use LAN seed addresses; internet networks: public addresses only
+      const lan = nodeConfig(this.env).lan;
+      return await readOnchainSeeds(contracts(this.cfg, chain).registry, lan ? { allow: new Set(["public", "lan", "local"]) } : {});
     } catch {
       return [];
     }

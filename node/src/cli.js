@@ -58,6 +58,8 @@ const print = (o) => console.log(JSON.stringify(o, (k, v) => (typeof v === "bigi
 async function main() {
   const [cmd, sub] = args;
   const env = process.env;
+  // --no-auto-relay: this host never becomes a circuit-relay v2 server automatically, even when AutoNAT confirms it is public
+  if (args.includes("--no-auto-relay")) env.COD_AUTO_RELAY = "0";
   if (cmd === "wallet") {
     const rt = new Runtime(env);
     if (sub === "create") return print(await rt.wallet.create({ ownerPassphrase: env.COD_OWNER_PASSPHRASE, payoutAddress: flag("payout") }));

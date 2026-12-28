@@ -38,6 +38,9 @@ export function relayNetConfig(env = process.env) {
     maxReservations: num(env.COD_RELAY_MAX_RESERVATIONS, 32),
     maxHopStreams: num(env.COD_RELAY_MAX_HOP_STREAMS, 32),
     maxRelayedConns: num(env.COD_RELAY_MAX_CIRCUITS, 64),
+    // per-peer hop (RESERVE / CONNECT) rate limit on an automatic relay: burst, then refill per minute
+    peerHopBurst: num(env.COD_RELAY_PEER_HOP_BURST, 30),
+    peerHopsPerMin: num(env.COD_RELAY_PEER_HOPS_PER_MIN, 30),
   };
 }
 
@@ -94,13 +97,50 @@ export function isPublicAddr(ma) {
 }
 
 /**
+ * Per-peer token bucket for relay hop requests (RESERVE / CONNECT) on an automatic relay: one peer (or one machine
+ * behind one peer id) cannot hammer the relay with hop streams. Bounded key count, oldest key evicted.
+ */
+export class HopRateLimiter {
+  constructor({ burst = 30, perMinute = 30, maxKeys = 5000, now = () => Date.now() } = {}) {
+    Object.assign(this, { burst: Math.max(1, burst), perMs: 60e3 / Math.max(1, perMinute), maxKeys, now, b: new Map(), denied: 0 });
+  }
+  take(key) {
+    const t = this.now();
+    let e = this.b.get(key);
+    if (e) { e.tokens = Math.min(this.burst, e.tokens + (t - e.t) / this.perMs); e.t = t; this.b.delete(key); }
+    else e = { tokens: this.burst, t };
+    this.b.set(key, e);
+    while (this.b.size > this.maxKeys) this.b.delete(this.b.keys().next().value);
+    if (e.tokens < 1) { this.denied++; return false; }
+    e.tokens -= 1;
+    return true;
+  }
+}
+
+/** Components view whose registrar wraps the relay hop handler with a per-peer rate limit (other protocols untouched). */
+function rateLimitedComponents(components, limiter) {
+  const registrar = components.registrar;
+  const wrapped = {
+    handle: (protocol, handler, opts) => registrar.handle(protocol, protocol === RELAY_V2_HOP_CODEC
+      ? (stream, connection) => {
+          if (!limiter.take(connection.remotePeer.toString())) { try { stream.abort(new Error("relay hop rate limit")); } catch {} return; }
+          return handler(stream, connection);
+        }
+      : handler, opts),
+  };
+  for (const k of ["unhandle", "getProtocols", "get"]) if (typeof registrar[k] === "function") wrapped[k] = registrar[k].bind(registrar);
+  return new Proxy(components, { get: (t, p) => (p === "registrar" ? wrapped : Reflect.get(t, p, t)) });
+}
+
+/**
  * circuit-relay v2 server that is only switched on when the node is confirmed public. libp2p starts services at
  * boot; this wrapper's start() does nothing until enable(). disable() withdraws the hop protocol again.
+ * `hopLimiter` (optional HopRateLimiter): per-peer limit on hop requests.
  */
-export function gatedRelayServer(init) {
+export function gatedRelayServer(init, { hopLimiter = null } = {}) {
   const make = circuitRelayServer(init);
   return (components) => {
-    const inner = make(components);
+    const inner = make(hopLimiter ? rateLimitedComponents(components, hopLimiter) : components);
     let on = false;
     return {
       inner,

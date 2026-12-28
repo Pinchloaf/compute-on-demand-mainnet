@@ -94,3 +94,7 @@ could be added in the audited contract batch; until then `meta` works.
 `node/test/seeds.test.js` (units), `node/test/seeds-net.test.js` (loopback: bootstrap dies, a new node joins via the signed
 list, tampered mirror refused, rejoin from cache, opt-out), `node/test/seeds-ns.test.js` (network namespaces with public
 addresses: AutoNAT candidates, public-only export, join via mirror after the first node dies, exchange to a second newcomer).
+
+## testnet-auto-relay change
+
+The join order is now: peer store, local seed cache, then the shipped bootstrap list in parallel with on-chain / signed-list seeds (bootstrap kept as a fallback seed), then public libp2p bootstrap. Discovered addresses are DNS-checked (all answers must be public) before dialing. See [relay-network.md](relay-network.md).

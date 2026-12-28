@@ -19,6 +19,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import dns from "node:dns";
 import { multiaddr } from "@multiformats/multiaddr";
 import { peerIdFromString, peerIdFromMultihash } from "@libp2p/peer-id";
 import * as Digest from "multiformats/hashes/digest";
@@ -111,6 +112,27 @@ export function normalizeSeedAddr(a, { allow = new Set(["public"]), peerId = nul
   try { multiaddr(s); } catch { return null; }
   return s;
 }
+/**
+ * Discovered addresses (on-chain meta, peer cache, peer exchange) are dialed only if the name really points at the
+ * internet: a DNS name is resolved and every answer must be a public IP (a name that resolves to loopback, RFC 1918,
+ * CGNAT / Tailscale 100.64/10 or link-local is refused). /dnsaddr names hide their targets in TXT records, so they are
+ * not accepted from discovered sources. Literal IPs were already classified by normalizeSeedAddr. LAN-only networks
+ * (lan: true) skip this. Configured bootstrap addresses are not discovered and are not checked here.
+ */
+export async function resolvesPublic(addr, { lan = false, lookup = (h) => dns.promises.lookup(h, { all: true }), timeoutMs = 4000 } = {}) {
+  if (lan) return true;
+  const m = /^\/(dns|dns4|dns6|dnsaddr)\/([^/]+)\//.exec(String(addr));
+  if (!m) return addrClass(addr) === "public";
+  if (m[1] === "dnsaddr") return false;
+  try {
+    const ans = await Promise.race([lookup(m[2]), new Promise((_, rej) => setTimeout(() => rej(new Error("dns timeout")), timeoutMs).unref?.())]);
+    const list = Array.isArray(ans) ? ans : [ans];
+    return list.length > 0 && list.every((a) => addrClass(`/${net_is6(a.address) ? "ip6" : "ip4"}/${a.address}/tcp/1`) === "public");
+  } catch {
+    return false;
+  }
+}
+function net_is6(ip) { return String(ip).includes(":"); }
 /** Seeds from an untrusted source -> [{ peerId, addrs }] (each address checked, one peer id per seed, capped). */
 export function sanitizeSeeds(seeds, { allow = new Set(["public"]), max = MAX_SEEDS_IN_LIST, exclude = [] } = {}) {
   const out = new Map();
@@ -283,12 +305,12 @@ export function seedMetaToken(addr, peerId) {
   return n ? `seed=${n}` : null;
 }
 /** Seed addresses in an on-chain meta string, kept only if they end in the wallet's registered peer id. */
-export function parseSeedMeta(meta, peerId) {
+export function parseSeedMeta(meta, peerId, { allow = new Set(["public"]) } = {}) {
   const out = [];
   for (const tok of String(meta || "").slice(0, 256).split(";")) {
     const m = /^seed=(\/.+)$/.exec(tok.trim());
     if (!m) continue;
-    const n = normalizeSeedAddr(m[1], { peerId });
+    const n = normalizeSeedAddr(m[1], { peerId, allow });
     if (n && !out.includes(n)) out.push(n);
   }
   return out.slice(0, MAX_ADDRS_PER_SEED);
@@ -301,7 +323,7 @@ export function peerIdFromOnchainBytes(bytes) {
  * Read seeds from the ProviderRegistry (no contract change: `meta` is an existing field). Newest `scan` registrations
  * first; active providers only; staked ones ordered first. `registry` is an ethers Contract.
  */
-export async function readOnchainSeeds(registry, { scan = 64, max = 16, concurrency = 8 } = {}) {
+export async function readOnchainSeeds(registry, { scan = 64, max = 16, concurrency = 8, allow = new Set(["public"]) } = {}) {
   const n = Number(await registry.providerCount());
   const idx = [];
   for (let i = n - 1; i >= 0 && idx.length < scan; i--) idx.push(i);
@@ -313,7 +335,7 @@ export async function readOnchainSeeds(registry, { scan = 64, max = 16, concurre
         const p = await registry.getProvider(w);
         if (!p.active || !String(p.meta || "").includes("seed=")) continue;
         const pid = peerIdFromOnchainBytes(p.peerId);
-        const addrs = parseSeedMeta(p.meta, pid);
+        const addrs = parseSeedMeta(p.meta, pid, { allow });
         if (addrs.length) found.push({ peerId: pid, addrs, stake: BigInt(p.stake || 0), wallet: w, source: "onchain" });
       } catch {}
     }
@@ -365,8 +387,9 @@ export class SeedBook {
     if (!this.file) return;
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      const tmp = this.file + ".tmp";
-      fs.writeFileSync(tmp, JSON.stringify({ v: 1, listSeq: this.listSeq, self: this.self, seeds: [...this.seeds.values()] }, null, 1), { mode: 0o600 });
+      // atomic: unique temp file created exclusively (never follows a planted symlink), then renamed over the cache
+      const tmp = `${this.file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ v: 1, listSeq: this.listSeq, self: this.self, seeds: [...this.seeds.values()] }, null, 1), { mode: 0o600, flag: "wx" });
       fs.renameSync(tmp, this.file);
     } catch {}
   }
@@ -394,7 +417,19 @@ export class SeedBook {
     this.seeds.set(peerId, { peerId, addrs: merged, firstVerified: 0, lastVerified: 0, hint: true, source });
     this.evict();
   }
-  drop(peerId) { this.seeds.delete(peerId); }
+  drop(peerId) { this.seeds.delete(peerId); this.fails?.delete(peerId); }
+  /**
+   * A cached seed could not be dialed while joining: count it, and prune it after `max` consecutive failures so a dead
+   * or malicious cache entry is not retried forever. A later successful connection clears the count.
+   */
+  noteFailure(peerId, max = 3) {
+    this.fails ||= new Map();
+    const n = (this.fails.get(peerId) || 0) + 1;
+    if (n >= max) { this.seeds.delete(peerId); this.fails.delete(peerId); return true; }
+    this.fails.set(peerId, n);
+    return false;
+  }
+  noteSuccess(peerId) { this.fails?.delete(peerId); }
   /** Seeds safe to hand to others: verified within `freshMs`, freshest first, diverse hosts. */
   servable({ allow = new Set(["public"]), freshMs = DAY, exclude = [], max = MAX_SEEDS_PER_REPLY } = {}) {
     const t = this.now(), ex = new Set(exclude.map(String));
@@ -612,22 +647,57 @@ export class SeedService {
     }
     const got = await Promise.all(tasks);
     const allow = this.listClasses();
-    const lists = got.map((g) => sanitizeSeeds(g.seeds, { allow: g.kind === "onchain" ? new Set(["public"]) : allow, exclude: [this.cod.peerId] }).map((s) => ({ ...s, source: g.kind })));
+    const lists = got.map((g) => sanitizeSeeds(g.seeds, { allow: g.kind === "onchain" && !this.o.lan ? new Set(["public"]) : allow, exclude: [this.cod.peerId] }).map((s) => ({ ...s, source: g.kind })));
     const seeds = mergeSeeds(lists, { max: MAX_SEEDS_IN_LIST });
     this.external = { at: Date.now(), seeds };
     for (const s of seeds) this.book.hint(s.peerId, s.addrs, s.source);
     await this.remember(seeds);
     return seeds;
   }
-  /** No peers and the shipped bootstrap + peer store failed: try the external sources. Returns the number of peers. */
+  /** Dial concurrency for discovered seeds (COD_SEED_DIAL_CONCURRENCY, default 4, max 8). */
+  dialConcurrency() { return Math.max(1, Math.min(8, num(process.env.COD_SEED_DIAL_CONCURRENCY, 4))); }
+  /**
+   * Dial one discovered seed address after validation: address class (public only outside LAN networks), DNS answers
+   * public, and the peer that answers must be the peer id in the address (libp2p checks /p2p/<id> in the handshake;
+   * checked again on the resulting connection).
+   */
+  async dialDiscovered(addr, { timeoutMs = 8000 } = {}) {
+    const lan = !!this.o.lan;
+    const n = normalizeSeedAddr(addr, { allow: lan ? new Set(["public", "lan", "local"]) : new Set(["public"]) });
+    if (!n) throw new Error("discovered address rejected");
+    if (!(await resolvesPublic(n, { lan, lookup: this.o.lookup }))) throw new Error("discovered name does not resolve to public addresses");
+    const id = n.split("/p2p/").pop();
+    const c = await this.node.dial(multiaddr(n), { signal: AbortSignal.timeout(timeoutMs) });
+    if (c?.remotePeer && c.remotePeer.toString() !== id) { try { await c.close(); } catch {} throw new Error("peer id mismatch"); }
+    return c;
+  }
+  /** Dial discovered seeds with bounded concurrency until `want` peers are connected. Returns connected seed count. */
+  async dialSeeds(seeds, { want = 3, prune = false } = {}) {
+    const queue = [...seeds];
+    let ok = 0;
+    const worker = async () => {
+      while (queue.length && this.node.getPeers().length < want) {
+        const s = queue.shift();
+        let good = false;
+        for (const a of s.addrs) {
+          try { await this.dialDiscovered(a); good = true; break; } catch {}
+        }
+        if (good) { ok++; this.book.noteSuccess(s.peerId); }
+        else if (prune) this.book.noteFailure(s.peerId);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(this.dialConcurrency(), Math.max(1, queue.length)) }, worker));
+    if (prune) this.book.save();
+    return ok;
+  }
+  /** No peers: try the external sources (on-chain ProviderRegistry seeds, signed mirror list). Returns the number of peers. */
   async joinViaExternal({ want = 3 } = {}) {
     const seeds = await this.externalSeeds();
-    for (const s of seeds) {
-      if (this.node.getPeers().length >= want) break;
-      for (const a of s.addrs) {
-        try { await this.node.dial(multiaddr(a), { signal: AbortSignal.timeout(8000) }); break; } catch {}
-      }
-    }
+    await this.dialSeeds(seeds, { want });
     return this.node.getPeers().length;
+  }
+  /** Local verified / hinted seed cache worth dialing (validated classes only). */
+  cachedSeeds() {
+    return this.book.dialable({ allow: new Set(this.o.lan ? ["public", "lan", "local"] : ["public"]) }).slice(0, 20);
   }
 }
