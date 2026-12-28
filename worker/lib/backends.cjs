@@ -55,6 +55,42 @@ function publicModelId(lms, id) {
 }
 /** The id to send to the backend for an advertised model id. */
 const backendModelId = (lms, id) => (lms && lms.aliases && lms.aliases[id]) || id;
+
+const toolProbeCache = new Map(); // base + "|" + model -> { at, supportsTools }
+const TOOL_PROBE_TTL_MS = 10 * 60_000;
+/** Lightweight 1-token tool-support probe for OpenAI-compatible backends (cached). Returns true, false, or null on inconclusive error. */
+async function probeToolSupport(base, backendModel, hdr = {}, { ttlMs = TOOL_PROBE_TTL_MS } = {}) {
+  const key = base + "|" + backendModel;
+  const hit = toolProbeCache.get(key);
+  if (hit && Date.now() - hit.at < ttlMs) return hit.supportsTools;
+  try {
+    const r = await fetch(base + "/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...hdr },
+      signal: AbortSignal.timeout(8000),
+      body: JSON.stringify({
+        model: backendModel,
+        messages: [{ role: "user", content: "hi" }],
+        max_tokens: 1,
+        temperature: 0,
+        stream: false,
+        tools: [{ type: "function", function: { name: "ping", description: "ping", parameters: { type: "object", properties: {} } } }],
+        tool_choice: "none",
+      }),
+    });
+    let supportsTools = null;
+    if (r.ok) supportsTools = true;
+    else if (r.status === 400 || r.status === 422) {
+      const txt = await r.text().catch(() => "");
+      if (/does not support tools|tool[s ]*(?:not|un)supported|tools?.*not.*support|invalid.*tools/i.test(txt)) supportsTools = false;
+    }
+    if (supportsTools !== null) toolProbeCache.set(key, { at: Date.now(), supportsTools });
+    return supportsTools;
+  } catch {
+    return null;
+  }
+}
+
 async function probeLmStudio(cfg, config) {
   if (!cfg.enabled) return { ok: false, reason: "disabled" };
   try {
@@ -127,6 +163,18 @@ async function probeLmStudio(cfg, config) {
       const cluster = { label: cl.label, nodes: h.nodes, workers: h.workers, expectedTokensPerSec: cl.expectedTokensPerSec, healthy: h.ok, canaryAgeSec: h.canaryAgeSec };
       if (!h.ok) return { ok: false, models: [], details, ...aliasField, server: server || "llama.cpp", loadedContext, slots, cluster, reason: "cluster unhealthy: " + h.reason };
       return { ok: true, models, details, ...aliasField, server: server || "llama.cpp", loadedContext, slots, cluster };
+    }
+    // Apply owner tool-support overrides and optional lightweight tool probe for loaded models.
+    const toolMap = cfg && cfg.toolModels && typeof cfg.toolModels === "object" ? cfg.toolModels : null;
+    for (const id of models) {
+      details[id] = details[id] || {};
+      if (toolMap && typeof toolMap[id] === "boolean") details[id].supportsTools = toolMap[id];
+      else if (typeof cfg.supportsTools === "boolean") details[id].supportsTools = cfg.supportsTools;
+      else if (cfg.probeTools === true && !notLoaded.has(id)) {
+        const real = (aliases && aliases[id]) || id;
+        const probed = await probeToolSupport(base, real, hdr);
+        if (typeof probed === "boolean") details[id].supportsTools = probed;
+      }
     }
     return { ok: models.length > 0, models, details, ...aliasField, server: server || "LLM server", loadedContext, slots, reason: models.length ? undefined : notLoaded.size && !allowJit ? `no chat model loaded (${notLoaded.size} downloaded but not loaded; load one in LM Studio, or set backends.lmstudio.allowJitLoad to let buyers load them)` : "no chat model loaded" };
   } catch (e) {
@@ -292,4 +340,4 @@ function suggestConcurrency(backends, env = process.env) {
   return { value: 1, why: `${l.server || "LLM server"} does not report its parallelism (set COD_LMS_PARALLEL or --max-concurrent N)` };
 }
 
-module.exports = { clusterHealth, clusterJobLimitSec, publicModelId, backendModelId, isPathId, suggestConcurrency, probeAll, probeComfy, probeLmStudio, probeWhisper, runnableTypes, loadWorkflow, workflowHash, fill, Comfy, checkUrl, REMBG_CLASSES };
+module.exports = { clusterHealth, clusterJobLimitSec, publicModelId, backendModelId, isPathId, suggestConcurrency, probeAll, probeComfy, probeLmStudio, probeToolSupport, probeWhisper, runnableTypes, loadWorkflow, workflowHash, fill, Comfy, checkUrl, REMBG_CLASSES };

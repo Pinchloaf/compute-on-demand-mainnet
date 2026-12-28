@@ -45,6 +45,23 @@ const MAX_RES = { flux: 1536, sd3: 1536, sdxl: 1536, "sd1.5": 768 };
  * Model catalog from probeAll() results. `config.backends.<b>.offerModels` (array of ids) limits
  * what is offered; `perf` holds measured tokens/s per LLM id.
  */
+
+const TOOL_CAPABLE_RE = /(?:qwen(?:2\.5|3)|llama[-_ ]?3\.[1-9]|mistral|mixtral|deepseek|command[-_ ]?r|gpt[-_ ]?oss|gemma[-_ ]?[34]|hermes|functionary|firefunction|phi[-_ ]?4)/i;
+const NON_TOOL_RE = /(?:\bbase\b|[-_]base(?:$|[-_.])|embed|rerank|whisper|clip|vision-only)/i;
+/** Heuristic + owner override for whether an LLM model supports OpenAI function/tool calling. Returns true, false, or null (unknown). */
+export function inferSupportsTools(id, arch = null, lmCfg = null, sizeB = null) {
+  if (lmCfg && typeof lmCfg === "object") {
+    if (lmCfg.toolModels && typeof lmCfg.toolModels === "object" && typeof lmCfg.toolModels[id] === "boolean") return lmCfg.toolModels[id];
+    if (typeof lmCfg.supportsTools === "boolean") return lmCfg.supportsTools;
+  }
+  const s = String(id || "");
+  if (NON_TOOL_RE.test(s)) return false;
+  const p = sizeB != null ? sizeB : paramsB(s);
+  if (p != null && p < 3) return false;
+  if (TOOL_CAPABLE_RE.test(s) || (arch && TOOL_CAPABLE_RE.test(String(arch)))) return true;
+  return null;
+}
+
 export function modelCatalog(backends = {}, config = {}, perf = {}) {
   const B = config.backends || {};
   const only = (b, ids) => (Array.isArray((B[b] || {}).offerModels) && B[b].offerModels.length ? ids.filter((id) => B[b].offerModels.includes(id)) : ids);
@@ -57,7 +74,9 @@ export function modelCatalog(backends = {}, config = {}, perf = {}) {
       const file = d.file || "";
       const tps = perf[id] != null ? Math.round(perf[id] * 10) / 10 : lm.cluster && lm.cluster.expectedTokensPerSec ? lm.cluster.expectedTokensPerSec : null;
       // Never include worker IPs in offers: only node count + label
-      out.llm.push({ id, family: llmFamily(id, d.arch) !== "unknown" ? llmFamily(id, d.arch) : llmFamily(file, d.arch), paramsB: paramsB(id) ?? (file ? paramsB(file) : null), quant: d.quant || quantFromId(id) || (file ? quantFromId(file) : null), contextLength: d.contextLength || lm.loadedContext || null, tokensPerSec: tps, ...(lm.cluster ? { cluster: { nodes: lm.cluster.nodes, label: lm.cluster.label } } : {}) });
+      const pb = paramsB(id) ?? (file ? paramsB(file) : null);
+      const supportsTools = typeof d.supportsTools === "boolean" ? d.supportsTools : inferSupportsTools(id, d.arch, B.lmstudio, pb);
+      out.llm.push({ id, family: llmFamily(id, d.arch) !== "unknown" ? llmFamily(id, d.arch) : llmFamily(file, d.arch), paramsB: pb, quant: d.quant || quantFromId(id) || (file ? quantFromId(file) : null), contextLength: d.contextLength || lm.loadedContext || null, tokensPerSec: tps, ...(supportsTools != null ? { supportsTools } : {}), ...(lm.cluster ? { cluster: { nodes: lm.cluster.nodes, label: lm.cluster.label } } : {}) });
     }
   }
   const cf = backends.comfyui || {};
@@ -88,6 +107,8 @@ export function normalizeWant(w = {}) {
   if (typeof w.quant === "string" && w.quant) out.quant = w.quant.toUpperCase().slice(0, 20);
   for (const k of ["minParamsB", "minContext", "minResolution"]) if (Number(w[k]) > 0) out[k] = Number(w[k]);
   if (typeof w.lora === "string" && w.lora) out.lora = w.lora.slice(0, 200);
+  if (w.tools === true) out.tools = true;
+  if (typeof w.llmProto === "string" && w.llmProto) out.llmProto = w.llmProto.slice(0, 16);
   return out;
 }
 /** Does a model entry satisfy the constraint? Returns null or a reason string. */
@@ -100,6 +121,7 @@ export function unmet(m, want = {}) {
   if (want.minContext && !(m.contextLength >= want.minContext)) return `context ${m.contextLength ?? "?"} < ${want.minContext}`;
   if (want.minResolution && !(m.maxResolution >= want.minResolution)) return `max resolution ${m.maxResolution} < ${want.minResolution}`;
   if (want.lora && !(m.loras || []).includes(want.lora)) return `LoRA ${want.lora} not installed`;
+  if (want.tools === true && m.supportsTools === false) return `model ${m.id} does not support tools`;
   return null;
 }
 /**

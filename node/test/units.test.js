@@ -25,7 +25,7 @@ const backends = {
 
 test("model catalog: ids, params, quant, context, image family/resolution/LoRAs, DHT keys", () => {
   const cat = modelCatalog(backends, {}, { "qwen2.5-7b-instruct": 41.26 });
-  assert.deepEqual(cat.llm[0], { id: "qwen2.5-7b-instruct", family: "qwen", paramsB: 7, quant: "Q4_K_M", contextLength: 32768, tokensPerSec: 41.3 });
+  assert.deepEqual(cat.llm[0], { id: "qwen2.5-7b-instruct", family: "qwen", paramsB: 7, quant: "Q4_K_M", contextLength: 32768, tokensPerSec: 41.3, supportsTools: true });
   assert.equal(cat.llm[1].paramsB, 1);
   assert.deepEqual(cat.image.map((m) => [m.family, m.maxResolution]), [["sdxl", 1536], ["sd1.5", 768], ["flux", 1536]]);
   assert.deepEqual(cat.image[0].loras, ["detail_tweaker_xl.safetensors"]);

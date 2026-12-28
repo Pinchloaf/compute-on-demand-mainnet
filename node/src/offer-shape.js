@@ -25,6 +25,7 @@ function cleanModel(m) {
   for (const k of NUMERIC) if (k in m) out[k] = number(m[k]);
   for (const k of TEXT) if (k in m) out[k] = text(m[k]);
   if ("loras" in m) out.loras = strings(m.loras, 50);
+  if ("supportsTools" in m) out.supportsTools = typeof m.supportsTools === "boolean" ? m.supportsTools : null;
   // Never allow worker IPs or extra cluster fields through gossip offers
   if ("cluster" in m) {
     if (obj(m.cluster)) out.cluster = { nodes: number(m.cluster.nodes), label: cleanClusterLabel(m.cluster.label) };
@@ -48,5 +49,7 @@ export function cleanOffer(o) {
     gpus: (Array.isArray(o.gpus) ? o.gpus : []).filter(obj).slice(0, 64),
     prices: obj(o.prices) ? o.prices : {},
     hosting: obj(o.hosting) ? o.hosting : null,
+    ...("llmProto" in o ? { llmProto: text(o.llmProto, 16) } : {}),
+    ...("llmStream" in o ? { llmStream: typeof o.llmStream === "boolean" ? o.llmStream : false } : {}),
   };
 }

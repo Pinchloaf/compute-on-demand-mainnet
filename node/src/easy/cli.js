@@ -34,6 +34,52 @@ async function main() {
       const { runCombined } = await import("./mcp-combined.js");
       return runCombined();
     }
+    case "proxy": {
+      const path = await import("node:path");
+      const { createOpenAiProxy, loadOrCreateProxyToken, openclawConfigSnippet } = await import("./proxy.js");
+      const { buyerEnv } = await import("./paths.js");
+      const { Runtime } = await import("../context.js");
+      const argVal = (flag, dflt) => {
+        const i = rest.indexOf(flag);
+        return i >= 0 && rest[i + 1] != null ? rest[i + 1] : dflt;
+      };
+      const port = Number(argVal("--port", 4141));
+      const host = String(argVal("--host", "127.0.0.1"));
+      const tokenFile = path.default.join(L.data, "proxy-token");
+      if (has("--show-token")) {
+        print(loadOrCreateProxyToken(tokenFile));
+        return;
+      }
+      if (has("--openclaw-config")) {
+        const snip = openclawConfigSnippet({ port, host });
+        print("=== ~/.openclaw/openclaw.json ===\n" + JSON.stringify(snip.config, null, 2) + "\n\n=== openclaw onboard ===\n" + snip.onboardCmd);
+        return;
+      }
+      const net = network(L);
+      const benv = await buyerEnv(L, net, process.env);
+      const rt = new Runtime(benv);
+      const buyer = await rt.buyer();
+      const proxy = createOpenAiProxy({
+        buyer,
+        chainId: net.chainId,
+        host,
+        port,
+        allowLan: has("--allow-lan"),
+        tokenFile,
+        spendFile: path.default.join(L.data, "proxy-spend.json"),
+        ...(argVal("--max-req", null) != null ? { maxUsdPerRequest: Number(argVal("--max-req", null)) } : {}),
+        ...(argVal("--max-hour", null) != null ? { maxUsdPerHour: Number(argVal("--max-hour", null)) } : {}),
+        ...(argVal("--max-session", null) != null ? { maxUsdPerSession: Number(argVal("--max-session", null)) } : {}),
+        ...(argVal("--min-params", null) != null ? { minToolParamsB: Number(argVal("--min-params", null)) } : {}),
+        log: (m) => console.error(m),
+      });
+      const url = await proxy.listen();
+      print(`Compute on Demand OpenAI proxy listening on ${url}/v1 (chain ${net.chainId}). Token file: ${tokenFile} (run 'compute-on-demand proxy --show-token' to view).`);
+      const stop = async () => { await proxy.close(); process.exit(0); };
+      process.on("SIGINT", stop);
+      process.on("SIGTERM", stop);
+      await new Promise(() => {});
+    }
     case "seller": {
       const { runSeller } = await import("./seller.js");
       const code = await runSeller();
@@ -76,7 +122,7 @@ async function main() {
       return print({ mcpServers: { "compute-on-demand": SU.mcpEntryFor(L) } });
     default:
       print(
-        "usage: cli.js setup | mcp | seller | status [--json] | start | stop | pause | resume | gaming [status|on|off] | connect | disconnect | mcp-entry"
+        "usage: cli.js setup | mcp | proxy [--port 4141] [--show-token] [--openclaw-config] | seller | status [--json] | start | stop | pause | resume | gaming [status|on|off] | connect | disconnect | mcp-entry"
       );
       process.exit(cmd ? 1 : 0);
   }

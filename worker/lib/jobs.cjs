@@ -80,15 +80,44 @@ const handlers = {
     const wf = fill(loadWorkflow("remove_background", config), { input_image: name, rembg_node: node });
     return image(await comfy.run(wf, signal));
   },
-  async llm_chat(a, { config, caps, signal, perf, timeLimitSec, deadlineAt, progress }) {
+  async llm_chat(a, { config, caps, signal, perf, timeLimitSec, deadlineAt, progress, onDelta = null }) {
     const emptyMsg = "llm_chat requires a non-empty messages array of {role, content}; refusing to call the LLM backend with empty messages";
-    need(Array.isArray(a.messages) && a.messages.length > 0 && a.messages.length <= 100, emptyMsg);
+    const v11 = a.llm_proto === "1.1" || a.tools != null || a.tool_choice != null || a.response_format != null || a.parallel_tool_calls != null || a.stop != null || a.top_p != null || a.seed != null || (Array.isArray(a.messages) && a.messages.some((m) => m && (m.role === "tool" || m.role === "developer" || m.tool_calls != null)));
+    const maxMsgs = v11 ? 400 : 100;
+    need(Array.isArray(a.messages) && a.messages.length > 0 && a.messages.length <= maxMsgs, emptyMsg);
     const messages = [];
     for (const m of a.messages) {
-      need(m && ["system", "user", "assistant"].includes(m.role) && typeof m.content === "string", "message shape");
-      if (m.content.length) messages.push({ role: m.role, content: m.content });
+      if (!v11) {
+        need(m && ["system", "user", "assistant"].includes(m.role) && typeof m.content === "string", "message shape");
+        if (m.content.length) messages.push({ role: m.role, content: m.content });
+      } else {
+        need(m && typeof m === "object", "message shape");
+        const role = m.role === "developer" ? "system" : m.role;
+        need(["system", "user", "assistant", "tool"].includes(role), "message shape");
+        if (role === "tool") {
+          need(typeof m.tool_call_id === "string" && m.tool_call_id.length > 0 && typeof m.content === "string", "tool message shape");
+          messages.push({ role: "tool", tool_call_id: m.tool_call_id, content: m.content, ...(typeof m.name === "string" && m.name ? { name: m.name } : {}) });
+        } else if (role === "assistant" && Array.isArray(m.tool_calls) && m.tool_calls.length) {
+          const tc = normalizeBackendToolCalls(m.tool_calls);
+          need(tc && tc.length > 0, "tool_calls shape");
+          messages.push({ role: "assistant", content: typeof m.content === "string" ? m.content : "", tool_calls: tc });
+        } else {
+          need(typeof m.content === "string", "message shape");
+          if (m.content.length) messages.push({ role, content: m.content });
+        }
+      }
     }
     need(messages.length > 0, emptyMsg);
+    const extraParams = {};
+    if (v11) {
+      if (Array.isArray(a.tools) && a.tools.length) extraParams.tools = a.tools;
+      if (a.tool_choice !== undefined) extraParams.tool_choice = a.tool_choice;
+      if (typeof a.parallel_tool_calls === "boolean") extraParams.parallel_tool_calls = a.parallel_tool_calls;
+      if (a.response_format && typeof a.response_format === "object") extraParams.response_format = a.response_format;
+      if (a.stop !== undefined) extraParams.stop = a.stop;
+      if (a.top_p !== undefined) extraParams.top_p = Number(a.top_p);
+      if (a.seed !== undefined) extraParams.seed = Number(a.seed);
+    }
     const models = (caps.backends.lmstudio || {}).models || [];
     const model = publicModelId(caps.backends.lmstudio, a.model || config.backends.lmstudio.defaultModel || models[0]);
     const backendModel = backendModelId(caps.backends.lmstudio, model);
@@ -108,14 +137,14 @@ const handlers = {
     const ctx = contextWindow(lms, model);
     // Oversized prompt: fail loudly BEFORE any work so nothing is committed and the escrow stays Funded
     // (the buyer refunds after the deadline), instead of letting the backend silently cut the prompt.
-    const chars = messages.reduce((n, m) => n + m.content.length, 0);
-    const floor = promptTokensFloor(messages.map((m) => m.content).join(""));
-    const fit = await promptFit({ base, config, model, messages, ctx, label, signal });
+    const fitMessages = v11 && extraParams.tools ? [...messages, { role: "system", content: JSON.stringify(extraParams.tools) }] : messages;
+    const floor = promptTokensFloor(messages.map((m) => (m.content || "") + (m.tool_calls ? JSON.stringify(m.tool_calls) : "")).join(""));
+    const fit = await promptFit({ base, config, model, messages: fitMessages, ctx, label, signal });
     need(fit.ok, `prompt too long for ${model} on ${label}: ${fit.exact ? "" : "about "}${fit.tokens} tokens do not fit its ${ctx}-token context window; refusing instead of silently truncating it (escrow stays Funded: refund after the deadline)`);
     const tChat = Date.now();
     // Cluster front: stream, so a job that runs into the time limit keeps what it generated instead of losing it all.
     const cl = CL.clusterConfig(config.backends.lmstudio);
-    const streaming = !!(cl && cl.stream);
+    const streaming = !!(cl && cl.stream) || typeof onDelta === "function";
     const softMs = deadlineAt ? Math.max(3000, Math.round((deadlineAt - tChat) * 0.04)) : 0; // time left to commit after the soft stop
     // Reasoning control. thinking "off" (buyer args.thinking:false or the provider's setting) sends chat_template_kwargs
     // enable_thinking:false; a template that ignores it (reasoning arrives anyway) is caught and the job is re-run with an
@@ -124,8 +153,8 @@ const handlers = {
     let noThinkMode = thinking === "off";
     let prefill = false;
     const chat = (extra = {}) => streaming
-      ? lmChatStream(base, config, { model: backendModel, messages, maxTokens, temperature, signal, label, softDeadlineAt: deadlineAt ? deadlineAt - softMs : 0, promptTokensHint: fit.tokens, progress, noThink: noThinkMode && !prefill, prefill, abortOnReasoning: noThinkMode && !prefill, ...extra })
-      : lmChat(base, config, { model: backendModel, messages, maxTokens, temperature, signal, label, noThink: noThinkMode && !prefill, prefill, ...extra });
+      ? lmChatStream(base, config, { model: backendModel, messages, maxTokens, temperature, signal, label, softDeadlineAt: cl && cl.stream && deadlineAt ? deadlineAt - softMs : 0, promptTokensHint: fit.tokens, progress, noThink: noThinkMode && !prefill, prefill, abortOnReasoning: noThinkMode && !prefill, extraParams, onDelta, ...extra })
+      : lmChat(base, config, { model: backendModel, messages, maxTokens, temperature, signal, label, noThink: noThinkMode && !prefill, prefill, extraParams, ...extra });
     let got;
     try { got = await chat(); } catch (e) {
       if (!(e && e.code === "think_ignored")) throw e;
@@ -142,11 +171,12 @@ const handlers = {
     // with a larger cap (provider absorbs the extra tokens). If still empty, throw BEFORE the
     // provider commits: escrow stays Funded and the buyer can refund after the deadline.
     let retryNote = "";
-    if (!got.partial && !got.text.trim() && got.finish === "length" && noThinkMode && !prefill) {
+    const hasToolCalls = Array.isArray(got.toolCalls) && got.toolCalls.length > 0;
+    if (!got.partial && !got.text.trim() && !hasToolCalls && got.finish === "length" && noThinkMode && !prefill) {
       prefill = true; // switch ignored by the template (non-stream path): same fallback, same budget
       got = await chat();
     }
-    if (!got.partial && !got.text.trim() && got.finish === "length" && !noThinkMode) {
+    if (!got.partial && !got.text.trim() && !(Array.isArray(got.toolCalls) && got.toolCalls.length > 0) && got.finish === "length" && !noThinkMode) {
       let bigger = llmRetryBudget(maxTokens);
       if (budget) bigger = Math.min(bigger, Math.max(maxTokens, budget));
       let noThink = false;
@@ -182,7 +212,8 @@ const handlers = {
       need(got.text.trim() && n >= min, `time limit reached after ${n} of the ${maxTokens} requested tokens${got.text.trim() ? "" : " (no answer text yet, only reasoning; resend with thinking:false)"}; refusing to commit less than ${min} tokens (${Math.round(cl.minPartialFraction * 100)}% of max_tokens), so the escrow stays Funded and the buyer can refund after the deadline`);
       truncated = true;
     }
-    if (!got.text.trim()) {
+    const finalToolCalls = Array.isArray(got.toolCalls) && got.toolCalls.length > 0 ? got.toolCalls : null;
+    if (!got.text.trim() && !finalToolCalls) {
       const why = got.finish === "length" || reasoning ? ` (finish_reason=${got.finish || "unknown"}; token budget spent on reasoning)` : "";
       need(false, `llm_chat produced empty text${why}${retryNote}; refusing to commit an empty result so the escrow stays Funded and the buyer can refund after the deadline`);
     }
@@ -190,7 +221,10 @@ const handlers = {
     if (got.decodeTps) Object.defineProperty(out, "decodeTps", { value: got.decodeTps, enumerable: false }); // provider-side only, never serialized into the result
     if (maxTokens < asked) out.max_tokens_capped = maxTokens; // GPU-3: tell the buyer why the answer may stop early
     if (reasoning) out.reasoning = reasoning;
-    if (got.finish) out.finish_reason = got.finish;
+    if (finalToolCalls) out.tool_calls = finalToolCalls;
+    const finishOut = finalToolCalls && (!got.finish || got.finish === "stop") ? "tool_calls" : got.finish;
+    if (finishOut) out.finish_reason = finishOut;
+    if (v11) out.llm_proto = "1.1";
     if (truncated) out.truncated = true; // finish_reason is "time_limit": cut by the provider's job time limit, not by max_tokens
     return out;
   },
@@ -250,18 +284,38 @@ function publicUsage(u) {
   for (const k of ["prompt_tokens", "completion_tokens", "total_tokens"]) if (Number.isFinite(Number(u[k])) && u[k] != null) out[k] = Number(u[k]);
   return out;
 }
+function normalizeBackendToolCalls(raw) {
+  if (!Array.isArray(raw) || !raw.length) return null;
+  const out = [];
+  for (let i = 0; i < raw.length && i < 64; i++) {
+    const tc = raw[i];
+    if (!tc || typeof tc !== "object") continue;
+    const fn = tc.function;
+    if (!fn || typeof fn !== "object" || typeof fn.name !== "string" || !fn.name) continue;
+    let argsStr;
+    if (typeof fn.arguments === "string") argsStr = fn.arguments;
+    else if (fn.arguments && typeof fn.arguments === "object") argsStr = JSON.stringify(fn.arguments);
+    else argsStr = "{}";
+    const id = typeof tc.id === "string" && tc.id ? tc.id.slice(0, 128) : "call_" + i + "_" + crypto.randomBytes(4).toString("hex");
+    out.push({ id, type: "function", function: { name: fn.name.slice(0, 128), arguments: argsStr } });
+  }
+  return out.length ? out : null;
+}
 function readChatChoice(j) {
   const choice = j && j.choices && j.choices[0];
   const msg = (choice && choice.message) || {};
   const raw = msg.content;
-  const text = typeof raw === "string" ? raw : raw == null ? "" : String(raw);
+  const text = typeof raw === "string" ? raw
+    : Array.isArray(raw) ? raw.map((p) => (typeof p === "string" ? p : p && typeof p.text === "string" ? p.text : "")).join("")
+    : raw == null ? "" : String(raw);
   const reasoning = typeof msg.reasoning_content === "string" && msg.reasoning_content
     ? msg.reasoning_content
     : typeof msg.reasoning === "string" && msg.reasoning
       ? msg.reasoning
       : "";
+  const toolCalls = normalizeBackendToolCalls(msg.tool_calls);
   const dps = Number(j && j.timings && j.timings.predicted_per_second); // llama.cpp: decode rate of this request
-  return { text, reasoning, finish: (choice && choice.finish_reason) || "", usage: publicUsage(j && j.usage), decodeTps: dps > 0 && Number.isFinite(dps) ? dps : null };
+  return { text, reasoning, toolCalls, finish: (choice && choice.finish_reason) || "", usage: publicUsage(j && j.usage), decodeTps: dps > 0 && Number.isFinite(dps) ? dps : null };
 }
 /**
  * Does the prompt fit the model's loaded context window? Byte-based estimate first (tokens.cjs); when it is not
@@ -304,7 +358,14 @@ async function preflightLlm(a, { config, caps, signal, localOnly = false } = {})
     const ch = localOnly ? null : await clusterHealth(config);
     if (ch && !ch.ok) return { ok: false, message: `this provider's model cluster is unhealthy right now (${ch.reason}); nothing was locked` };
     const messages = [];
-    for (const m of (a && a.messages) || []) if (m && typeof m.content === "string" && m.content.length && ["system", "user", "assistant"].includes(m.role)) messages.push({ role: m.role, content: m.content });
+    for (const m of (a && a.messages) || []) {
+      if (!m || typeof m !== "object") continue;
+      if (["system", "developer", "user", "assistant", "tool"].includes(m.role)) {
+        const c = (typeof m.content === "string" ? m.content : "") + (Array.isArray(m.tool_calls) ? JSON.stringify(m.tool_calls) : "");
+        if (c.length) messages.push({ role: m.role === "developer" ? "system" : m.role, content: c });
+      }
+    }
+    if (Array.isArray(a && a.tools) && a.tools.length) messages.push({ role: "system", content: JSON.stringify(a.tools) });
     if (!messages.length) return { ok: true };
     const lms = (caps && caps.backends && caps.backends.lmstudio) || {};
     const model = publicModelId(lms, a.model || config.backends.lmstudio.defaultModel || (lms.models || [])[0]);
@@ -383,7 +444,7 @@ const withThinkPrefill = (messages) => [...messages, { role: "assistant", conten
  * cut and what was generated so far is returned with partial=true / finish "time_limit"; a hard abort (job limit, cluster
  * lost) or a dropped connection still throws, nothing is committed for those.
  */
-async function lmChatStream(base, config, { model, messages, maxTokens, temperature, signal, label = "LLM server", noThink = false, prefill = false, abortOnReasoning = false, softDeadlineAt = 0, promptTokensHint = 0, progress = null }) {
+async function lmChatStream(base, config, { model, messages, maxTokens, temperature, signal, label = "LLM server", noThink = false, prefill = false, abortOnReasoning = false, softDeadlineAt = 0, promptTokensHint = 0, progress = null, extraParams = null, onDelta = null }) {
   const ac = new AbortController();
   const relay = () => ac.abort(signal.reason);
   if (signal) signal.aborted ? ac.abort(signal.reason) : signal.addEventListener("abort", relay, { once: true });
@@ -392,6 +453,7 @@ async function lmChatStream(base, config, { model, messages, maxTokens, temperat
   const t0 = Date.now();
   if (progress) progress.at = 0; // a retry re-reads the prompt: no token yet
   let text = "", reasoning = "", finish = "", usage = null, timings = null, chunks = 0, rChunks = 0, cChunks = 0, tFirst = 0, tLast = 0, thinkIgnored = false;
+  const tcAcc = new Map(); // index -> { id, type, function: { name, arguments } }
   const lost = (e) => {
     if (signal && signal.aborted) return e; // hard abort: keep its reason (time limit, cluster lost)
     const code = (e && e.cause && (e.cause.code || e.cause.message)) || (e && e.message) || "connection error";
@@ -402,7 +464,7 @@ async function lmChatStream(base, config, { model, messages, maxTokens, temperat
     try {
       r = await fetch(base + "/v1/chat/completions", {
         method: "POST", headers: { "content-type": "application/json", ...lmAuth(config.backends.lmstudio) }, signal: ac.signal,
-        body: JSON.stringify({ model, messages: prefill ? withThinkPrefill(messages) : messages, max_tokens: maxTokens, temperature, stream: true, stream_options: { include_usage: true }, ...(/llama/i.test(label) ? { cache_prompt: false } : {}), ...(noThink ? { chat_template_kwargs: { enable_thinking: false } } : {}) }),
+        body: JSON.stringify({ model, messages: prefill ? withThinkPrefill(messages) : messages, max_tokens: maxTokens, temperature, stream: true, stream_options: { include_usage: true }, ...(extraParams || {}), ...(/llama/i.test(label) ? { cache_prompt: false } : {}), ...(noThink ? { chat_template_kwargs: { enable_thinking: false } } : {}) }),
       });
     } catch (e) {
       if (soft && !(signal && signal.aborted)) throw Error(`${label}: no response before the time limit (the prompt was still being read)`);
@@ -425,7 +487,23 @@ async function lmChatStream(base, config, { model, messages, maxTokens, temperat
       const c = typeof delta.content === "string" ? delta.content : "";
       const rs = typeof delta.reasoning_content === "string" ? delta.reasoning_content : typeof delta.reasoning === "string" ? delta.reasoning : "";
       if (rs && abortOnReasoning && !text) { thinkIgnored = true; ac.abort(); return; } // thinking was switched off but the template reasons anyway
-      if (c || rs) {
+      const tcDeltas = Array.isArray(delta.tool_calls) ? delta.tool_calls : null;
+      if (tcDeltas && tcDeltas.length) {
+        for (const dTc of tcDeltas) {
+          if (!dTc || typeof dTc !== "object") continue;
+          const idx = Number.isInteger(dTc.index) ? dTc.index : tcAcc.size;
+          if (idx < 0 || idx >= 64) continue;
+          let cur = tcAcc.get(idx);
+          if (!cur) { cur = { id: "", type: "function", function: { name: "", arguments: "" } }; tcAcc.set(idx, cur); }
+          if (typeof dTc.id === "string" && dTc.id) cur.id = dTc.id;
+          if (dTc.function && typeof dTc.function === "object") {
+            if (typeof dTc.function.name === "string") cur.function.name += dTc.function.name;
+            if (typeof dTc.function.arguments === "string") cur.function.arguments += dTc.function.arguments;
+            else if (dTc.function.arguments && typeof dTc.function.arguments === "object") cur.function.arguments += JSON.stringify(dTc.function.arguments);
+          }
+        }
+      }
+      if (c || rs || (tcDeltas && tcDeltas.length)) {
         chunks++;
         if (c) cChunks++;
         if (rs) rChunks++;
@@ -434,6 +512,15 @@ async function lmChatStream(base, config, { model, messages, maxTokens, temperat
         if (!tFirst) tFirst = tLast;
         text += c;
         reasoning += rs;
+        if (typeof onDelta === "function") {
+          try {
+            onDelta({
+              ...(c ? { content: c } : {}),
+              ...(rs ? { reasoning: rs } : {}),
+              ...(tcDeltas && tcDeltas.length ? { tool_calls: tcDeltas } : {}),
+            });
+          } catch { /* never break backend read on consumer callback */ }
+        }
       }
       if (ch && ch.finish_reason) finish = ch.finish_reason;
       if (j.usage) usage = j.usage;
@@ -470,14 +557,15 @@ async function lmChatStream(base, config, { model, messages, maxTokens, temperat
     const pp = timings && timings.prompt_per_second && timings.prompt_n > 64 ? timings.prompt_per_second : !timings && tFirst && promptTokensHint > 512 ? promptTokensHint / ((tFirst - t0) / 1000) : 0;
     CL.recordSpeed(base, { tg, pp });
     const dps = Number(timings && timings.predicted_per_second);
-    return { text, reasoning, finish: partial ? "time_limit" : finish, usage: rawUsage, timings, partial, reasoningTokens: rChunks, decodeTps: dps > 0 && Number.isFinite(dps) ? dps : null };
+    const toolCalls = tcAcc.size ? normalizeBackendToolCalls([...tcAcc.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v)) : null;
+    return { text, reasoning, toolCalls, finish: partial ? "time_limit" : finish, usage: rawUsage, timings, partial, reasoningTokens: rChunks, decodeTps: dps > 0 && Number.isFinite(dps) ? dps : null };
   } finally {
     if (timer) clearTimeout(timer);
     if (signal) signal.removeEventListener("abort", relay);
     ac.abort(); // releases the socket (llama-server cancels the task)
   }
 }
-async function lmChat(base, config, { model, messages, maxTokens, temperature, signal, label = "LLM server", noThink = false, prefill = false }) {
+async function lmChat(base, config, { model, messages, maxTokens, temperature, signal, label = "LLM server", noThink = false, prefill = false, extraParams = null }) {
   let r;
   try {
     r = await fetch(base + "/v1/chat/completions", {
@@ -485,7 +573,7 @@ async function lmChat(base, config, { model, messages, maxTokens, temperature, s
       // GPU-4: a llama.cpp server started WITHOUT --no-cache-prompt (any operator-run llama-server; the hardened launcher sets it)
       // reuses the previous request's KV for a shared prefix: the next buyer's latency and cached_tokens then reveal how much of
       // their prompt matches another buyer's. Ask for no reuse per request (llama.cpp honours it; other servers do not get the field).
-      body: JSON.stringify({ model, messages: prefill ? withThinkPrefill(messages) : messages, max_tokens: maxTokens, temperature, stream: false, ...(/llama/i.test(label) ? { cache_prompt: false } : {}), ...(noThink ? { chat_template_kwargs: { enable_thinking: false } } : {}) }),
+      body: JSON.stringify({ model, messages: prefill ? withThinkPrefill(messages) : messages, max_tokens: maxTokens, temperature, stream: false, ...(extraParams || {}), ...(/llama/i.test(label) ? { cache_prompt: false } : {}), ...(noThink ? { chat_template_kwargs: { enable_thinking: false } } : {}) }),
     });
   } catch (e) {
     // a bare "fetch failed" tells the buyer nothing; name the cause (a cluster front that lost a shard resets the connection)

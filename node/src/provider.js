@@ -232,6 +232,7 @@ export class ProviderNode {
     for (const w of PRIV.backendWarnings(this.capsNow.config, this.capsNow.backends)) this.log(`[${this.name}] privacy warning: ${w}`);
     await this.registerOnChain(stakeUsd, { ownerPassphrase });
     await this.p2p.handle(PROTO.job, (req, from) => this.onJob(req, from));
+    await this.p2p.handleStream(PROTO.jobStream, (req, from, io) => this.onJob(req, from, io));
     await this.p2p.handle(PROTO.host, (req, from) => this.onHost(req, from));
     await this.p2p.handle(PROTO.verify, (req, from) => this.onVerify(req, from));
     this.p2p.subscribe(TOPICS.market, (m, from) => this.onMarket(m, from));
@@ -380,7 +381,7 @@ export class ProviderNode {
     const prices = Object.fromEntries(this.capsNow.runnable.map((t) => [t, { ...this.pricing.tools[t], askRatio: this.askRatio(t) }]));
     const base = { v: 1, peerId: this.p2p.peerId, wallet: this.address, chainId: this.cfg.chainId, escrow: this.cfg.escrow, name: this.name, ts: Date.now() };
     const att = this.attestationReport();
-    await this.p2p.publish(TOPICS.offers, await signOffer(this.signer, { ...base, kind: "offer", capabilities: this.capKeys, gpus: this.capsNow.gpus, tools: this.capsNow.runnable, models: this.capsNow.models, prices, hosting, encryption: this.encrypt ? SEAL.SEAL_ALG : null, attestation: att ? { type: att.type } : null }));
+    await this.p2p.publish(TOPICS.offers, await signOffer(this.signer, { ...base, kind: "offer", capabilities: this.capKeys, gpus: this.capsNow.gpus, tools: this.capsNow.runnable, models: this.capsNow.models, prices, hosting, encryption: this.encrypt ? SEAL.SEAL_ALG : null, attestation: att ? { type: att.type } : null, llmProto: "1.1", llmStream: true }));
     await this.p2p.publish(TOPICS.avail, await signOffer(this.signer, { ...base, kind: "avail", busyJobs: this.running || 0, sessions: this.sessions.size, load: this.load() }));
     await this.publishAsk();
   }
@@ -636,7 +637,7 @@ export class ProviderNode {
       return dbg("job key table full");
     }
     const att = msg.tool !== "host" ? this.attestationReport() : null;
-    const acc = await signOffer(this.signer, { v: 1, kind: "accept", bidId: msg.bidId, peerId: this.p2p.peerId, wallet: this.address, chainId: this.cfg.chainId, priceUsd, ...(msg.tool === "host" ? { specHash: ref.specHash } : { price: pub }), model, ...(jobKey ? { jobKey } : {}), ...(att ? { attestation: att } : {}), addrs: this.p2p.addrs(), ts: Date.now() });
+    const acc = await signOffer(this.signer, { v: 1, kind: "accept", bidId: msg.bidId, peerId: this.p2p.peerId, wallet: this.address, chainId: this.cfg.chainId, priceUsd, ...(msg.tool === "host" ? { specHash: ref.specHash } : { price: pub }), model, ...(jobKey ? { jobKey } : {}), ...(att ? { attestation: att } : {}), llmProto: "1.1", llmStream: true, addrs: this.p2p.addrs(), ts: Date.now() });
     await this.p2p.request(msg.peerId, PROTO.market, acc, { timeoutMs: 10000, addrs: this.bidAddrs(msg) }).catch((e) => this.diskFull(e) || this.log(`[${this.name}] accept not delivered to ${String(msg.peerId).slice(-6)} (${Array.isArray(msg.addrs) ? msg.addrs.length : 0} addrs in the bid${process.env.COD_DEBUG_BIDS && Array.isArray(msg.addrs) ? ": " + msg.addrs.slice(0, 8).map((a) => String(a).replace(/\/p2p\/.*/, "")).join(" ") : ""}): ${e.name || "Error"}: ${e.message}${e.cause && e.cause.message ? " (" + e.cause.message + ")" : ""}`));
   }
   /** reputation.buyers(wallet), cached for a minute (a buyer bidding repeatedly costs one RPC call). */
@@ -743,7 +744,7 @@ export class ProviderNode {
     const ratio = this.askRatio(tool, model && model.id);
     const priceUsd = ceil6(ref.refUsd * ratio);
     const att = this.attestationReport();
-    return { tool, price: ref.pub, model, priceUsd, referenceUsd: ref.refUsd, askRatio: ratio, priceUnits: units(priceUsd).toString(), wallet: this.address, deadlineSec: 600, jobKey: this.jobKeys.issue({ peerId: from, cls: "quote" }), ...(att ? { attestation: att } : {}), tip: this.tipInfo() };
+    return { tool, price: ref.pub, model, priceUsd, referenceUsd: ref.refUsd, askRatio: ratio, priceUnits: units(priceUsd).toString(), wallet: this.address, deadlineSec: 600, jobKey: this.jobKeys.issue({ peerId: from, cls: "quote" }), ...(att ? { attestation: att } : {}), llmProto: "1.1", llmStream: true, tip: this.tipInfo() };
   }
   /** Quote tip line: names this deployment's tip recipient (chain.json tipRecipient), never a hardcoded wallet. */
   tipInfo() {
@@ -763,7 +764,7 @@ export class ProviderNode {
     }
     const ratio = this.askRatio(tool, model && model.id);
     const priceUsd = ceil6(ref.refUsd * ratio); // this provider's ask (take-it price)
-    return { tool, args: ref.args, model, priceUsd, referenceUsd: ref.refUsd, askRatio: ratio, priceUnits: units(priceUsd).toString(), wallet: this.address, specHash: ref.specHash, deadlineSec: 600, tip: this.tipInfo() };
+    return { tool, args: ref.args, model, priceUsd, referenceUsd: ref.refUsd, askRatio: ratio, priceUnits: units(priceUsd).toString(), wallet: this.address, specHash: ref.specHash, deadlineSec: 600, llmProto: "1.1", llmStream: true, tip: this.tipInfo() };
   }
   // ------------------------------------------------------------ capacity holds (issue #19)
   // An accept promises nothing about capacity (many bids can be accepted at once), so the buyer asks for a
@@ -873,9 +874,9 @@ export class ProviderNode {
     this.stats.holds = (this.stats.holds || 0) + 1;
     return { ok: true, holdSec: Math.round(HOLD_MS / 1000) };
   }
-  async onJob(req, from) {
+  async onJob(req, from, streamIo = null) {
     try {
-      return await this.onJobInner(req, from);
+      return await this.onJobInner(req, from, streamIo);
     } catch (e) {
       // A run refused before it was admitted (bad auth, escrow not funded, wrong spec, busy ...) gives its capacity hold back
       // at once instead of pinning a slot for HOLD_MS. After admission the hold is already consumed, so this is then a no-op.
@@ -885,7 +886,7 @@ export class ProviderNode {
   }
   /** X-4: the jobs this node is serving right now, with their agent-chain position, price and escrow deadline. */
   servingCtx() { return [...(this.serving || new Map()).values()]; }
-  async onJobInner(req, from) {
+  async onJobInner(req, from, streamIo = null) {
     if (req.type === "quote") {
       if (req.price !== undefined && req.args === undefined) return this.quoteSealed(req, from);
       if (this.refusePlaintext) throw Object.assign(new Error("plaintext job arguments are refused by this worker: ask for a sealed quote (price)"), { code: "plaintext_refused" });
@@ -957,7 +958,7 @@ export class ProviderNode {
     { this.serving ||= new Map(); const bc = (this.bidCtx && this.bidCtx.get(String(req.bidId || ""))) || { hop: 1, root: null }; this.serving.set(id, { jobId: id, hop: bc.hop, root: bc.root || jobRoot(id), priceUsd: Number(usd(j.amount)), deadline: Number(j.deadline) }); }
     if (ctx.kid) this.jobKeys.consume(ctx.kid); // single use: the private half is gone before the job runs
     try {
-      return await this.execJob(id, req, q, { ...ctx, deadline: Number(j.deadline) });
+      return await this.execJob(id, req, q, { ...ctx, deadline: Number(j.deadline), streamIo });
     } catch (e) {
       if (!this.results.has(id) && !this.jobs.has(id) && !/^content policy/.test(String(e.message))) this.refundUnrun(id, e);
       throw e;
@@ -1027,6 +1028,8 @@ export class ProviderNode {
     const t0 = Date.now();
     if (q.tool === "llm_chat" && this.gaming && this.gaming.isParked(q.args && q.args.model)) {
       await this.gaming.ensureModelLoaded(q.args && q.args.model);
+      const lms = this.capsNow && this.capsNow.backends && this.capsNow.backends.lmstudio;
+      if (lms && Array.isArray(lms.parked)) lms.parked = lms.parked.filter((id) => id !== q.args.model);
     }
     // DEMO ONLY cheat "swap": run a different (cheaper) model but label the result as the one paid for
     const backends = await BK.probeAll(this.capsNow.config);
@@ -1039,7 +1042,17 @@ export class ProviderNode {
       // a cluster front gets its own (longer) time budget, always leaving time to commit before the escrow deadline
       const deadlineChain = Number(ctx.deadline || (this.serving && this.serving.get(id)?.deadline) || 0);
       const timeLimitSec = q.tool === "llm_chat" && deadlineChain ? BK.clusterJobLimitSec(this.capsNow.config, deadlineChain - (await chainNow(this.chain)) - 45) : undefined;
-      result = await JOBS.runJob({ id: String(req.jobId), tool: q.tool, args: runArgs, ...(timeLimitSec ? { timeLimitSec } : {}) }, { config: this.capsNow.config, caps: { backends }, policy: this.policy(), perf: { ...this.perf, ...this.decodePerf } });
+      let deltaSeq = 0;
+      const onDelta = ctx.streamIo && q.tool === "llm_chat" ? (delta) => {
+        const seq = deltaSeq++;
+        if (ctx.resultKey) {
+          const sealed = SEAL.seal(delta, ctx.resultKey, SEAL.resultAad(String(req.jobId), "delta:" + seq));
+          ctx.streamIo.send({ type: "delta", seq, sealed });
+        } else {
+          ctx.streamIo.send({ type: "delta", seq, delta });
+        }
+      } : null;
+      result = await JOBS.runJob({ id: String(req.jobId), tool: q.tool, args: runArgs, ...(timeLimitSec ? { timeLimitSec } : {}) }, { config: this.capsNow.config, caps: { backends }, policy: this.policy(), perf: { ...this.perf, ...this.decodePerf }, onDelta });
     } finally {
       this.running -= 1;
       if (this.gaming) this.gaming.noteJobActivity();

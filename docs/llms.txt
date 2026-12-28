@@ -127,3 +127,4 @@ All 12 are verified on Sourcify (exact match).
 
 - [Mainnet deployment notes](https://github.com/Pinchloaf/compute-on-demand-mainnet/blob/main/docs/mainnet-deploy.md)
 - [Security audit](https://github.com/Pinchloaf/compute-on-demand-mainnet/blob/main/docs/security-audit.md)
+- OpenClaw OpenAI proxy setup: docs/openclaw.md (`compute-on-demand proxy` on 127.0.0.1:4141)

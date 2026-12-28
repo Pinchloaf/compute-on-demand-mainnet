@@ -199,6 +199,17 @@ export function cappedTokens(tool, args, provided) {
 }
 const cappedOk = (tool, args, provided) => cappedTokens(tool, args, provided) > 0;
 /** Is the provider's result an honest answer to (tool, args)? `mine` is the verifier's re-run. */
+
+function validToolCalls(tc) {
+  return Array.isArray(tc) && tc.length > 0 && tc.every((c) => c && c.type === "function" && c.function && typeof c.function.name === "string" && c.function.name.length > 0 && typeof c.function.arguments === "string");
+}
+function canonicalToolCalls(tc) {
+  return tc.map((c) => {
+    let parsed;
+    try { parsed = JSON.parse(c.function.arguments); } catch { parsed = c.function.arguments; }
+    return { name: c.function.name, arguments: parsed };
+  });
+}
 export function judge(tool, args, provided, mine, th = THRESHOLDS) {
   if (!provided || typeof provided !== "object") return { providerCorrect: false, method: "missing", detail: "no result" };
   // The model is pinned in the job args (part of the on-chain specHash): a result labelled with a
@@ -222,14 +233,23 @@ export function judge(tool, args, provided, mine, th = THRESHOLDS) {
   }
   if (provided.type === "text" || mine.type === "text") {
     const pl = provided.type === "text" && typeof provided.text === "string" ? provided.text.trim().length : 0, ml = typeof mine.text === "string" ? mine.text.trim().length : 0;
+    const pHasTools = tool === "llm_chat" && validToolCalls(provided.tool_calls);
+    const mHasTools = tool === "llm_chat" && validToolCalls(mine.tool_calls);
     // H3: sampled output (llm_chat with temperature > 0) differs run to run, so no comparison can tell an honest answer from
     // plausible junk. It is marked not verifiable and NOT judged by similarity: only a missing / empty / non-text result is
     // provider-wrong; anything else stands (the provider cannot be shown wrong). Buyers who need a checkable answer buy at
     // temperature 0.
     if (tool === "llm_chat" && Number(args && args.temperature) > 0) {
-      return { providerCorrect: pl > 0, verifiable: false, method: "not-verifiable", detail: pl > 0 ? "sampled output (temperature > 0) cannot be checked by comparison; no text match is claimed" : "empty or non-text result" };
+      const okSampled = pl > 0 || pHasTools;
+      return { providerCorrect: okSampled, verifiable: false, method: "not-verifiable", detail: okSampled ? "sampled output (temperature > 0) cannot be checked by comparison; no text match is claimed" : "empty or non-text result" };
     }
-    if (!pl) return { providerCorrect: false, verifiable: true, method: "content-overlap", detail: "empty or non-text result" };
+    if (!pl && !pHasTools) return { providerCorrect: false, verifiable: true, method: "content-overlap", detail: "empty or non-text result" };
+    if (pHasTools || mHasTools) {
+      if (!pHasTools || !mHasTools) return { providerCorrect: false, verifiable: true, method: "tool-calls", detail: "tool_calls presence mismatch" };
+      const sameTools = canonical(canonicalToolCalls(provided.tool_calls)) === canonical(canonicalToolCalls(mine.tool_calls));
+      if (!sameTools) return { providerCorrect: false, verifiable: true, method: "tool-calls", detail: "tool_calls differ from verifier re-run" };
+      if (!pl && !ml) return { providerCorrect: true, verifiable: true, method: "tool-calls", detail: "tool_calls match verifier re-run" };
+    }
     // SWEEP-J1: the provider's own time budget (GPU-3) may cap max_tokens; the answer then stops early (finish_reason
     // "length", max_tokens_capped set). The verifier re-runs with the same cap (provider.verifyJob), and the judge compares
     // only the matching prefix of a longer re-run, so an honest slow provider is not failed by the length rule.

@@ -56,7 +56,11 @@ export function publicArgs(tool, args = {}) {
   const f = PUBLIC_FIELDS[tool];
   if (!f) throw new Error("Unknown tool");
   const a = { ...args };
-  if (tool === "llm_chat" && Array.isArray(args.messages)) a.input_chars = args.messages.reduce((n, m) => n + String(m.content || "").length, 0);
+  if (tool === "llm_chat" && Array.isArray(args.messages)) {
+    let chars = args.messages.reduce((n, m) => n + String((m && m.content) || "").length + (Array.isArray(m && m.tool_calls) ? JSON.stringify(m.tool_calls).length : 0), 0);
+    if (Array.isArray(args.tools)) chars += JSON.stringify(args.tools).length;
+    a.input_chars = Math.min(400000, chars);
+  }
   const out = {};
   for (const k of f) if (a[k] != null && a[k] !== "") out[k] = a[k];
   return out;

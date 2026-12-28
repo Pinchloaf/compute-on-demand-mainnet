@@ -138,7 +138,7 @@ const obj = (properties = {}, required = []) => ({ type: "object", properties, r
 const LLM_CHAT_ARGS = 'For tool llm_chat, args MUST use messages as a non-empty array: { "messages": [{ "role": "user", "content": "Write a haiku about autumn" }], "max_tokens": 2048 }. role is user, system, or assistant. max_tokens is paid for up front and capped at 4096 per job (a larger value is refused, not clamped; unused budget is not refunded, so size it to the answer). Set max_tokens >= 1024 for thinking models (2048 recommended); a small budget can be spent entirely on reasoning and yield an empty completion, which is not auto-released (status Committed, warning empty_result). Optional args.thinking:false switches the thinking of a reasoning model off for this job (cluster providers: no tokens are spent on reasoning, so long answers fit the time limit); thinking:true forces it on. Also accepted and converted to that shape: args.message (array, object, or string), args.prompt / args.input / args.text / args.content (string), or args.messages as a string or JSON string.';
 function jobArgs(tool, args) {
   const a = args && typeof args === "object" ? { ...args } : {};
-  if (tool === "llm_chat") {
+  if (tool === "llm_chat" && !S.isLlmV11(a)) {
     const messages = S.coerceLlmChatMessages(a);
     if (messages) a.messages = messages;
   }
