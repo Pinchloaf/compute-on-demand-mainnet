@@ -38,20 +38,24 @@ import net from "node:net";
 // still connecting (or upgrading) when the node stopped finished later and left an open TLS socket that kept the process
 // alive for ~10 s after stop() returned. Track sockets opened through net/tls connect so stop() can destroy the ones
 // that no running node owns any more.
+// hao-tian-xie (BUG-020): only sockets opened while a CodNode is live belong to the node. App sockets opened before
+// start or after stop() returns must not be destroyed, including by the delayed post-stop sweeps.
 const trackedSockets = new Set();
 const liveCodNodes = new Set();
 {
   const origConnect = net.Socket.prototype.connect;
   net.Socket.prototype.connect = function (...args) {
-    trackedSockets.add(this);
-    this.once("close", () => trackedSockets.delete(this));
+    if (liveCodNodes.size) {
+      trackedSockets.add(this);
+      this.once("close", () => trackedSockets.delete(this));
+    }
     return origConnect.apply(this, args);
   };
 }
-function destroyOrphanSockets() {
+function destroyOrphanSockets(owned = trackedSockets) {
   if (liveCodNodes.size) return 0; // another node in this process still owns its connections
   let n = 0;
-  for (const s of trackedSockets) {
+  for (const s of owned) {
     if (s.destroyed) continue;
     try { s.destroy(); n++; } catch {}
   }
@@ -645,9 +649,10 @@ export class CodNode {
     await this.node.stop();
     await this.opts.datastore?.close?.().catch?.(() => {});
     liveCodNodes.delete(this);
-    destroyOrphanSockets();
-    // a dial aborted mid-handshake can still finish opening its socket shortly after stop: sweep again briefly
-    if (!liveCodNodes.size) for (const ms of [250, 1000, 2500]) setTimeout(destroyOrphanSockets, ms).unref?.();
+    const owned = new Set(trackedSockets);
+    destroyOrphanSockets(owned);
+    // a dial aborted mid-handshake can still finish opening its socket shortly after stop: sweep the same set again
+    if (!liveCodNodes.size) for (const ms of [250, 1000, 2500]) setTimeout(() => destroyOrphanSockets(owned), ms).unref?.();
   }
   /** @libp2p/bootstrap dials the list once at start; re-dial it whenever we have no peers at all
    *  (bootstrap node offline at boot, restarted, or our network dropped). */

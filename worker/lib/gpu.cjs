@@ -31,7 +31,9 @@ async function nvidiaGpus(bin = "nvidia-smi") {
     // 7 columns as queried; tolerate the older 6-column form (no memory.free) from wrappers / test fakes
     const [index, name, total, used, free, util, driver] = c.length >= 7 ? c : [c[0], c[1], c[2], c[3], "", c[4], c[5]];
     const t = Number(total), u = Number(used), f = free !== "" && Number.isFinite(Number(free)) ? Number(free) : t - u;
-    return { vendor: "nvidia", index: Number(index), name, vramGb: Math.round((t / 1024) * 10) / 10, vramUsedGb: Math.round((u / 1024) * 10) / 10, vramFreeGb: Math.round((f / 1024) * 10) / 10, utilPct: Number(util) || 0, driver };
+    const utilN = Number(util);
+    const utilPct = util == null || util === "" || /^n\/?a$/i.test(String(util)) || !Number.isFinite(utilN) ? null : utilN;
+    return { vendor: "nvidia", index: Number(index), name, vramMiB: t, vramGb: Math.round((t / 1024) * 10) / 10, vramUsedGb: Math.round((u / 1024) * 10) / 10, vramFreeGb: Math.round((f / 1024) * 10) / 10, utilPct, driver };
   }).filter((g) => Number.isFinite(g.index) && g.vramGb > 0);
 }
 /** AMD cards from sysfs (Linux amdgpu). Each has its DRI render node(s) for container passthrough. */
@@ -44,11 +46,15 @@ function amdGpusSysfs(sysRoot = "/sys") {
     const dev = path.join(base, n, "device");
     if ((rd(path.join(dev, "vendor")) || "").toLowerCase() !== "0x1002") continue;
     const total = Number(rd(path.join(dev, "mem_info_vram_total")));
-    const used = Number(rd(path.join(dev, "mem_info_vram_used")));
+    const usedRaw = rd(path.join(dev, "mem_info_vram_used"));
+    const used = usedRaw == null || usedRaw === "" ? null : Number(usedRaw);
     if (!(total > 0)) continue; // an APU's tiny carve-out or a card without the amdgpu VRAM counters
     let renders = [];
     try { renders = fs.readdirSync(path.join(dev, "drm")).filter((x) => /^renderD\d+$/.test(x)); } catch {}
-    out.push({ vendor: "amd", index: out.length, card: n, name: rd(path.join(dev, "product_name")) || "AMD GPU", vramGb: gb(total), vramUsedGb: gb(used || 0), vramFreeGb: gb(total - (used || 0)), utilPct: Number(rd(path.join(dev, "gpu_busy_percent"))) || 0, renderNodes: renders.map((r) => "/dev/dri/" + r) });
+    const usedOk = used != null && Number.isFinite(used) && used >= 0 && used <= total;
+    const busyRaw = rd(path.join(dev, "gpu_busy_percent"));
+    const busyN = Number(busyRaw);
+    out.push({ vendor: "amd", index: out.length, card: n, name: rd(path.join(dev, "product_name")) || "AMD GPU", vramBytes: total, vramGb: gb(total), vramUsedGb: usedOk ? gb(used) : null, vramFreeGb: usedOk ? gb(total - used) : null, utilPct: busyRaw == null || busyRaw === "" || !Number.isFinite(busyN) ? null : busyN, renderNodes: renders.map((r) => "/dev/dri/" + r) });
   }
   return out;
 }
@@ -58,15 +64,22 @@ async function amdGpusRocmSmi(bin = "rocm-smi") {
   if (!out) return [];
   let j;
   try { j = JSON.parse(out); } catch { return []; }
-  return Object.entries(j).filter(([k]) => /^card\d+$/.test(k)).map(([k, v], i) => {
+  return Object.entries(j).filter(([k, v]) => /^card\d+$/.test(k) && v && typeof v === "object").map(([k, v], i) => {
     const total = Number(v["VRAM Total Memory (B)"]), used = Number(v["VRAM Total Used Memory (B)"]);
-    return { vendor: "amd", index: i, card: k, name: v["Card Series"] || v["Card series"] || v["Card SKU"] || "AMD GPU", vramGb: gb(total), vramUsedGb: gb(used || 0), vramFreeGb: gb(total - (used || 0)), utilPct: Number(v["GPU use (%)"]) || 0, renderNodes: [] };
+    const usedOk = Number.isFinite(used) && used >= 0 && used <= total;
+    const busyN = Number(v["GPU use (%)"]);
+    return { vendor: "amd", index: i, card: k, name: v["Card Series"] || v["Card series"] || v["Card SKU"] || "AMD GPU", vramBytes: total, vramGb: gb(total), vramUsedGb: usedOk ? gb(used) : null, vramFreeGb: usedOk ? gb(total - used) : null, utilPct: Number.isFinite(busyN) ? busyN : null, renderNodes: [] };
   }).filter((g) => g.vramGb > 0);
 }
 async function listGpus({ env = process.env, nvidiaSmi } = {}) {
   const nv = await nvidiaGpus(env.COD_NVIDIA_SMI_BIN || nvidiaSmi || "nvidia-smi");
   let amd = process.platform === "win32" && !env.COD_SYSFS_ROOT ? [] : amdGpusSysfs(env.COD_SYSFS_ROOT || "/sys");
-  if (!amd.length) amd = await amdGpusRocmSmi(env.COD_ROCM_SMI_BIN || "rocm-smi");
+  const rocm = await amdGpusRocmSmi(env.COD_ROCM_SMI_BIN || "rocm-smi");
+  if (!amd.length) amd = rocm;
+  else if (rocm.length) {
+    const have = new Set(amd.map((g) => g.card));
+    for (const g of rocm) if (!have.has(g.card)) amd.push({ ...g, index: amd.length });
+  }
   return [...nv, ...amd];
 }
 

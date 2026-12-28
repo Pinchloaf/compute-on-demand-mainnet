@@ -343,16 +343,61 @@ function pngComplete(buf) {
   if (!sawIHDR || !sawIDAT || !sawIEND || off !== buf.length) return null;
   return header;
 }
+/** Parse JSON without rounding integers outside Number.MAX_SAFE_INTEGER, then emit sorted keys. */
+function canonicalizeJson(input) {
+  const markers = [];
+  let rewritten = "", i = 0, str = false;
+  const text = String(input);
+  while (i < text.length) {
+    const c = text[i];
+    if (str) {
+      rewritten += c;
+      if (c === "\\") (rewritten += text[i + 1] ?? ""), (i += 2);
+      else (str = c !== '"'), (i += 1);
+      continue;
+    }
+    if (c === '"') (str = true), (rewritten += c), (i += 1);
+    else if (c === "-" || (c >= "0" && c <= "9")) {
+      const start = i;
+      if (text[i] === "-") i++;
+      while (i < text.length && text[i] >= "0" && text[i] <= "9") i++;
+      if (text[i] === ".") { i++; while (i < text.length && text[i] >= "0" && text[i] <= "9") i++; }
+      if (text[i] === "e" || text[i] === "E") { i++; if (text[i] === "+" || text[i] === "-") i++; while (i < text.length && text[i] >= "0" && text[i] <= "9") i++; }
+      const tok = text.slice(start, i);
+      if (/^-?\d+$/.test(tok)) {
+        const bi = BigInt(tok);
+        if (bi > BigInt(Number.MAX_SAFE_INTEGER) || bi < BigInt(Number.MIN_SAFE_INTEGER)) {
+          rewritten += JSON.stringify("\u0000INT" + markers.length + "\u0000");
+          markers.push(tok);
+          continue;
+        }
+      }
+      rewritten += tok;
+    } else (rewritten += c), (i += 1);
+  }
+  const restore = (v) => {
+    if (typeof v === "string" && /^\u0000INT\d+\u0000$/.test(v)) return { __rawInt: markers[Number(v.slice(4, -1))] };
+    if (Array.isArray(v)) return v.map(restore);
+    if (v && typeof v === "object") return Object.fromEntries(Object.keys(v).map((k) => [k, restore(v[k])]));
+    return v;
+  };
+  const emit = (v) => {
+    if (v && typeof v === "object" && v.__rawInt) return v.__rawInt;
+    if (Array.isArray(v)) return "[" + v.map(emit).join(",") + "]";
+    if (v && typeof v === "object") return "{" + Object.keys(v).sort().map((k) => JSON.stringify(k) + ":" + emit(v[k])).join(",") + "}";
+    return JSON.stringify(v);
+  };
+  return emit(restore(JSON.parse(rewritten)));
+}
 function cpuTask(task, input) {
   if (task === "sha256") return { sha256: crypto.createHash("sha256").update(input, "utf8").digest("hex") };
   if (task === "text_stats") {
     const words = input.trim() ? input.trim().split(/\s+/).length : 0;
-    return { chars: input.length, words, lines: input.split("\n").length };
+    return { chars: [...input].length, words, lines: input.split(/\r\n|\r|\n/).length };
   }
   if (task === "json_canonicalize") {
-    const sort = (v) => (Array.isArray(v) ? v.map(sort) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sort(v[k])])) : v);
     try {
-      return { json: JSON.stringify(sort(JSON.parse(input))) };
+      return { json: canonicalizeJson(input) };
     } catch {
       return { error: "invalid JSON" };
     }

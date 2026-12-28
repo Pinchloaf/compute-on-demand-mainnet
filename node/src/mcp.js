@@ -242,7 +242,9 @@ export async function batchResultTool(rt, a) {
   if (!a.batch_id) return { batches: runner.list() };
   runner.adopt(a.batch_id); // a batch left running by a dead process resumes on first look
   await runner.wait(a.batch_id, waitMsOf(a, 20));
-  return runner.get(a.batch_id, { maxChars: a.max_chars != null ? Math.max(100, Number(a.max_chars)) : 4000, includeResults: a.include_results !== false, piece: a.piece ?? null, full: !!a.full });
+  const asked = a.max_chars != null ? Number(a.max_chars) : 4000;
+  const maxChars = Number.isFinite(asked) && asked > 0 ? Math.floor(asked) : 4000;
+  return runner.get(a.batch_id, { maxChars, includeResults: a.include_results !== false, piece: a.piece ?? null, full: !!a.full });
 }
 
 const hostSpec = { image: { type: "string" }, cpus: { type: "number" }, ram_gb: { type: "number" }, gpus: { type: "integer" }, disk_gb: { type: "number" }, minutes: { type: "integer" }, network: { type: "string", enum: ["none", "allowlist", "internet"] }, allowlist: { type: "array", items: { type: "string" } } };

@@ -4,6 +4,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import crypto from "node:crypto";
 
 export const ENTRY = "compute-on-demand";
 
@@ -15,29 +16,71 @@ export function mcpJsonPath(env = process.env) {
   return path.join(home, ".lmstudio", "mcp.json");
 }
 
+const invalidJson = (e0) => Object.assign(new Error(`LM Studio's mcp.json is not valid JSON (${e0 && e0.message ? e0.message : "malformed JSONC"}); it was left unchanged. Fix it in LM Studio (Program > Install > Edit mcp.json) and run the setup again.`), { code: "mcp_json_invalid" });
+
+/** Strip // and /* comments and trailing commas without touching quoted text. */
+function stripJsonc(text) {
+  let out = "", i = 0, str = false;
+  while (i < text.length) {
+    const c = text[i], n = text[i + 1];
+    if (str) {
+      out += c;
+      if (c === "\\") (out += n ?? ""), (i += 2);
+      else (str = c !== '"'), (i += 1);
+      continue;
+    }
+    if (c === '"') (str = true), (out += c), (i += 1);
+    else if (c === "/" && n === "/") {
+      i += 2;
+      while (i < text.length && text[i] !== "\n" && text[i] !== "\r") i++;
+    } else if (c === "/" && n === "*") {
+      const j = text.indexOf("*/", i + 2);
+      if (j < 0) throw invalidJson({ message: "unterminated block comment" });
+      out += " "; // keep tokens on either side of the comment apart (1/*x*/2 stays two tokens)
+      i = j + 2;
+    } else (out += c), (i += 1);
+  }
+  return stripTrailingCommas(out);
+}
+
+/** Drop a comma only when it follows a value and the next token is } or ]. */
+function stripTrailingCommas(text) {
+  let out = "", i = 0, str = false, last = "";
+  while (i < text.length) {
+    const c = text[i];
+    if (str) {
+      out += c;
+      if (c === "\\") (out += text[i + 1] ?? ""), (i += 2);
+      else (str = c !== '"'), (i += 1);
+      continue;
+    }
+    if (c === '"') (str = true), (out += c), (last = '"'), (i += 1);
+    else if (c === ",") {
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j])) j++;
+      const next = text[j];
+      const trailing = (next === "}" || next === "]") && last !== "" && last !== "," && last !== "[" && last !== "{" && last !== ":";
+      if (!trailing) (out += c), (last = ",");
+      i += 1;
+    } else {
+      out += c;
+      if (!/\s/.test(c)) last = c;
+      i += 1;
+    }
+  }
+  return out;
+}
+
 /** JSON, or JSON with // and /* comments and trailing commas (hand-edited files). Throws on anything else. */
 export function parseLenient(text) {
   try {
     return JSON.parse(text);
   } catch (e0) {
-    let out = "", i = 0, str = false;
-    while (i < text.length) {
-      const c = text[i], n = text[i + 1];
-      if (str) {
-        out += c;
-        if (c === "\\") (out += n ?? ""), (i += 2);
-        else (str = c !== '"'), (i += 1);
-        continue;
-      }
-      if (c === '"') (str = true), (out += c), (i += 1);
-      else if (c === "/" && n === "/") { while (i < text.length && text[i] !== "\n") i++; }
-      else if (c === "/" && n === "*") { const j = text.indexOf("*/", i + 2); i = j < 0 ? text.length : j + 2; }
-      else (out += c), (i += 1);
-    }
     try {
-      return JSON.parse(out.replace(/,(\s*[}\]])/g, "$1"));
-    } catch {
-      throw Object.assign(new Error(`LM Studio's mcp.json is not valid JSON (${e0.message}); it was left unchanged. Fix it in LM Studio (Program > Install > Edit mcp.json) and run the setup again.`), { code: "mcp_json_invalid" });
+      return JSON.parse(stripJsonc(text));
+    } catch (e1) {
+      if (e1 && e1.code === "mcp_json_invalid") throw e1;
+      throw invalidJson(e0);
     }
   }
 }
@@ -57,7 +100,8 @@ function save(file, doc) {
   fs.writeFileSync(tmp, JSON.stringify(doc, null, 2) + "\n");
   fs.renameSync(tmp, file);
 }
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const stable = (v) => (Array.isArray(v) ? v.map(stable) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, stable(v[k])])) : v);
+const same = (a, b) => JSON.stringify(stable(a)) === JSON.stringify(stable(b));
 
 /**
  * Add or update our entry. The first time we change the file, a copy of the original is saved next to it
@@ -70,7 +114,9 @@ export function installEntry(entry, { file = mcpJsonPath(), now = new Date() } =
   if (before && same(before, entry)) return { file, changed: false, backup: null, prior: null };
   let backup = null;
   if (cur.exists) {
-    backup = `${file}.cod-backup-${now.toISOString().replace(/[:.]/g, "-")}`;
+    const stamp = now.toISOString().replace(/[:.]/g, "-");
+    backup = `${file}.cod-backup-${stamp}`;
+    if (fs.existsSync(backup)) backup = `${file}.cod-backup-${stamp}-${process.pid}-${crypto.randomBytes(3).toString("hex")}`;
     fs.writeFileSync(backup, cur.raw);
   }
   const doc = { ...cur.doc, mcpServers: { ...cur.doc.mcpServers, [ENTRY]: entry } };

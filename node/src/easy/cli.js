@@ -42,7 +42,8 @@ async function main() {
     case "status": {
       const s = SC.status(L);
       if (has("--json")) return print(s);
-      return print(`Seller: ${s.state}${s.modelsOffered.length ? ` (offering ${s.modelsOffered.join(", ")})` : ""}${s.lastError ? `\nLast error: ${s.lastError}` : ""}${s.note ? `\n${s.note}` : ""}` + (s.updates && s.updates.pending ? "\nUpdate: release v" + s.updates.pendingVersion + " is waiting for the owner (approve or decline it in Start menu > Compute on Demand Setup)." : ""));
+      const upd = s.updates && s.updates.pending ? (s.updates.ownerDecision === "decline" ? "\nUpdate: release v" + s.updates.pendingVersion + " was declined by the owner and will not be installed." : s.updates.ownerDecision === "approve" ? "\nUpdate: release v" + s.updates.pendingVersion + " was approved by the owner." : "\nUpdate: release v" + s.updates.pendingVersion + " is waiting for the owner (approve or decline it in Start menu > Compute on Demand Setup).") : "";
+      return print(`Seller: ${s.state}${s.modelsOffered.length ? ` (offering ${s.modelsOffered.join(", ")})` : ""}${s.lastError ? `\nLast error: ${s.lastError}` : ""}${s.note ? `\n${s.note}` : ""}` + upd);
     }
     case "start":
       return print(SC.start(L));

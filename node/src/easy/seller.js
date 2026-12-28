@@ -29,26 +29,47 @@ export class Reprober {
     Object.assign(this, { probe, announce, onStatus, log, everyMs });
     this.models = null;
     this.timer = null;
+    this.gen = 0;
+    this.stopped = false;
+    this.pendingAnnounce = false;
+    this.chain = Promise.resolve();
   }
   async tick() {
+    const run = this.chain.then(() => this.#tickOnce(), () => this.#tickOnce());
+    this.chain = run.catch(() => {});
+    return run;
+  }
+  async #tickOnce() {
+    if (this.stopped) return { changed: false, first: false, models: this.models || [] };
+    const gen = ++this.gen;
     const r = await this.probe().catch((e) => ({ ok: false, reason: e.message }));
+    if (this.stopped || gen !== this.gen) return { changed: false, first: false, models: this.models || [] };
     const now = modelSet(r);
     const changed = this.models !== null && modelsChanged(this.models, now);
     const first = this.models === null;
     this.models = now;
     this.onStatus({ lmStudio: { ok: !!r.ok, reason: r.ok ? null : r.reason || null, checkedAt: new Date().toISOString() }, models: now });
-    if (changed) {
-      this.log(`[seller] LM Studio models changed: ${now.join(", ") || "(none loaded)"}; re-announcing`);
-      await this.announce().catch((e) => this.log(`[seller] re-announce failed: ${e.message}`));
+    if (changed) this.pendingAnnounce = true;
+    if (this.pendingAnnounce) {
+      if (changed) this.log(`[seller] LM Studio models changed: ${now.join(", ") || "(none loaded)"}; re-announcing`);
+      try {
+        await this.announce();
+        this.pendingAnnounce = false;
+      } catch (e) {
+        this.log(`[seller] re-announce failed: ${e.message}`);
+      }
     }
     return { changed, first, models: now };
   }
   start() {
+    this.stopped = false;
     this.timer = setInterval(() => this.tick().catch(() => {}), this.everyMs);
     this.timer.unref?.();
     return this.tick();
   }
   stop() {
+    this.stopped = true;
+    this.gen++;
     clearInterval(this.timer);
   }
 }
@@ -56,13 +77,19 @@ export class Reprober {
 /** Wait until LM Studio serves at least one loaded chat model, or maxMs passes, or shouldStop() says so. */
 export async function waitForLmStudio({ probe, maxMs = 120000, everyMs = 10000, shouldStop = () => false, onWait = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const t0 = Date.now();
+  let lastReason = null, slept = 0;
+  const elapsed = () => Math.max(Date.now() - t0, slept);
   for (;;) {
     if (shouldStop()) return { stopped: true };
+    if (elapsed() >= maxMs) return { ok: false, timedOut: true, reason: lastReason };
     const r = await probe().catch((e) => ({ ok: false, reason: e.message }));
     if (r.ok) return { ok: true, models: modelSet(r) };
-    if (Date.now() - t0 >= maxMs) return { ok: false, timedOut: true, reason: r.reason };
+    lastReason = r.reason;
+    if (elapsed() >= maxMs) return { ok: false, timedOut: true, reason: r.reason };
     onWait(r);
-    await sleep(everyMs);
+    const wait = Math.min(everyMs, Math.max(0, maxMs - elapsed()));
+    await sleep(wait);
+    slept += wait;
   }
 }
 

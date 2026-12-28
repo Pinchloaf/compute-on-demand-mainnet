@@ -174,7 +174,8 @@ export class BatchRunner {
     if (piece != null) {
       const p = rec.pieces[Number(piece)];
       if (!p) throw err(`no piece ${piece}`, "bad_piece");
-      return { batchId, piece: Number(piece), status: p.status, result: full ? p.result : renderResult(p.result, maxChars), detail: p };
+      const showFull = !!full && includeResults;
+      return { batchId, piece: Number(piece), status: p.status, result: includeResults ? (showFull ? p.result : renderResult(p.result, maxChars)) : undefined, detail: showFull ? p : previewPiece(p, maxChars, includeResults) };
     }
     return s;
   }
@@ -218,7 +219,7 @@ export class BatchRunner {
     if (pieces) {
       out.pieces = rec.pieces.map((p) => {
         const best = p.slots.flatMap((s) => s.attempts).filter((a) => OK_STATES.has(a.state));
-        return { index: p.index, tool: p.tool, status: p.status, replicate: p.replicate > 1 ? p.replicate : undefined, attempts: p.slots.reduce((n, s) => n + s.attempts.filter((a) => a.state !== "abandoned").length, 0), providers: [...new Set(p.slots.flatMap((s) => s.attempts).filter((a) => a.wallet && a.jobId).map((a) => a.wallet))], paidFrom: best.map((a) => ({ jobId: a.jobId, wallet: a.wallet, priceUsd: a.priceUsd })), reason: p.reason, consensus: p.consensus, ...(includeResults && p.status === "done" ? { result: renderResult(p.result, maxChars) } : {}) };
+        return { index: p.index, tool: p.tool, status: p.status, replicate: p.replicate > 1 ? p.replicate : undefined, attempts: p.slots.reduce((n, s) => n + s.attempts.length, 0), providers: [...new Set(p.slots.flatMap((s) => s.attempts).filter((a) => a.wallet && a.jobId).map((a) => a.wallet))], paidFrom: best.map((a) => ({ jobId: a.jobId, wallet: a.wallet, priceUsd: a.priceUsd })), reason: p.reason, consensus: p.consensus, ...(includeResults && p.status === "done" ? { result: renderResult(p.result, maxChars) } : {}) };
       });
       if (includeResults) out.results = rec.pieces.map((p) => (p.status === "done" ? renderResult(p.result, maxChars) : null));
     }
@@ -317,6 +318,7 @@ export class BatchRunner {
   }
   async #runSlot(rec, p, s) {
     s.status = "running";
+    if (p.status === "pending") p.status = "running";
     for (;;) {
       if (rec.cancelRequested) { s.status = "cancelled"; return; }
       let att = s.attempts.find((a) => a.state === "funded" && a.jobId);
@@ -459,6 +461,11 @@ export class BatchRunner {
     if (p.status === "done" || p.status === "failed" || p.status === "cancelled") return;
     if (p.slots.some((s) => s.status === "pending" || s.status === "running")) return;
     const okSlots = p.slots.filter((s) => s.status === "done");
+    if (p.slots.every((s) => s.status === "cancelled")) {
+      p.status = "cancelled";
+      p.reason = "cancelled";
+      return;
+    }
     if (p.replicate === 1) {
       const s = p.slots[0];
       if (s.status === "done") { p.status = "done"; p.result = s.result; p.resultHash = s.resultHash; p.jobId = s.jobId; p.provider = s.wallet; p.priceUsd = s.priceUsd; }
@@ -549,9 +556,24 @@ export class BatchRunner {
 }
 
 const INSUFFICIENT = /transferFrom failed|insufficient (funds|balance|allowance|usdc)|exceeds balance/i;
+function clipChars(t, maxChars) {
+  if (t.length <= maxChars) return t;
+  let n = maxChars;
+  const c = t.charCodeAt(n - 1);
+  if (c >= 0xd800 && c <= 0xdbff) n -= 1; // do not split a surrogate pair
+  return t.slice(0, n);
+}
+function previewPiece(p, maxChars, includeResults) {
+  const slots = (p.slots || []).map((s) => {
+    const { result, ...rest } = s;
+    return includeResults && result != null ? { ...rest, result: renderResult(result, maxChars) } : rest;
+  });
+  const { result, ...rest } = p;
+  return includeResults && result != null ? { ...rest, slots, result: renderResult(result, maxChars) } : { ...rest, slots };
+}
 export function renderResult(result, maxChars = 4000) {
   if (result == null) return null;
-  if (result.type === "text") { const t = String(result.text ?? ""); return t.length > maxChars ? t.slice(0, maxChars) + `… [${t.length} chars; batch_result piece=<index> full=true for all]` : t; }
-  if (result.type === "json") { const t = JSON.stringify(result.value); return t.length > maxChars ? { truncated: true, preview: t.slice(0, maxChars) } : result.value; }
-  return { type: result.type, note: "binary result; use batch_result with piece=<index> full=true", bytes: result.base64 ? Math.floor(result.base64.length * 0.75) : undefined };
+  if (result.type === "text") { const t = String(result.text ?? ""); return t.length > maxChars ? clipChars(t, maxChars) + `… [${t.length} chars; batch_result piece=<index> full=true for all]` : t; }
+  if (result.type === "json") { const t = JSON.stringify(result.value); return t.length > maxChars ? { truncated: true, preview: clipChars(t, maxChars) } : result.value; }
+  return { type: result.type, note: "binary result; use batch_result with piece=<index> full=true", bytes: result.base64 ? Buffer.byteLength(result.base64, "base64") : undefined };
 }
