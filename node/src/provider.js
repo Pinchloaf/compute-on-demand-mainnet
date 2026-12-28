@@ -118,8 +118,8 @@ export class ProviderNode {
    * auto-accepts bids >= its ask. maxBuyerLostChallenges: ignore bids from buyers who lost more.
    * cheat: DEMO ONLY - return a bogus result instead of running the model (to show slashing).
    */
-  constructor({ p2p, wallet, chain, cfg, workerEnv, runtime, pricing, name = "worker", log = () => {}, offerEverySec = 10, askRatios = {}, defaultAskRatio = 1, hostAskRatio = 1, maxBuyerLostChallenges = 3, cheat = false, askFile = null, relayer = null, stateDir = undefined, encrypt = true, refusePlaintext = process.env.COD_REFUSE_PLAINTEXT === "1", persistResults = true, resultTtlSec = Number(process.env.COD_RESULT_TTL_SEC) > 0 ? Number(process.env.COD_RESULT_TTL_SEC) : 3600, attestation = null }) {
-    Object.assign(this, { askFile, relayerPeer: relayer, p2p, wallet, chain, cfg, workerEnv, pricing: pricing || loadPricing(), name, log, offerEverySec, askRatios: { ...askRatios }, defaultAskRatio, hostAskRatio, maxBuyerLostChallenges, cheat });
+  constructor({ p2p, wallet, chain, cfg, workerEnv, runtime, pricing, name = "worker", log = () => {}, offerEverySec = 10, askRatios = {}, defaultAskRatio = 1, hostAskRatio = 1, maxBuyerLostChallenges = 3, cheat = false, askFile = null, relayer = null, stateDir = undefined, encrypt = true, refusePlaintext = process.env.COD_REFUSE_PLAINTEXT === "1", persistResults = true, resultTtlSec = Number(process.env.COD_RESULT_TTL_SEC) > 0 ? Number(process.env.COD_RESULT_TTL_SEC) : 3600, attestation = null, dhtProvideEveryMs = null, dhtReannounceDebounceMs = null }) {
+    Object.assign(this, { askFile, relayerPeer: relayer, p2p, wallet, chain, cfg, workerEnv, pricing: pricing || loadPricing(), name, log, offerEverySec, askRatios: { ...askRatios }, defaultAskRatio, hostAskRatio, maxBuyerLostChallenges, cheat, dhtProvideEveryMs, dhtReannounceDebounceMs });
     // Privacy (see docs/privacy.md): job arguments arrive encrypted to a single-use job key held in memory only; results leave
     // encrypted to the buyer; only ciphertext (and no args/prompt) is ever written to disk.
     this.encrypt = encrypt !== false; // publish a job key (buyers that require encryption need it)
@@ -226,10 +226,12 @@ export class ProviderNode {
     this.verifyFrom = await this.verifyLookback().catch(() => this.chain.getBlockNumber());
     this.timers.push(setInterval(() => this.verifierDuty().catch((e) => this.log(`[${this.name}] verifier: ${e.message}`)), 2000));
     this.timers.push(setInterval(() => this.revealDuty().catch((e) => this.log(`[${this.name}] reveal push: ${e.message}`)), 5000)); // SWEEP-N1
+    this.startDhtReannounce();
     for (const t of this.timers) t.unref?.();
     return { wallet: this.address, peerId: this.p2p.peerId, capabilities: this.capKeys };
   }
   async stop() {
+    this.stopDhtReannounce();
     for (const t of this.timers) clearInterval(t);
     for (const id of [...this.sessions.keys()]) await this.endSession(id, "worker shutting down").catch(() => {});
     await this.hosting.close();
@@ -381,16 +383,22 @@ export class ProviderNode {
   }
   /** DHT provider records are announced in the background (P-1): gossip offers and bids work without them, so a
    *  slow or empty DHT after a restart must not hold up start-earning. Keys that failed are retried on a later announce,
-   *  at most once a minute; at most one announce round runs at a time. */
-  provideInBackground({ retryMs = 60000 } = {}) {
-    const keys = this.capKeys;
+   *  at most once a minute; at most one announce round runs at a time. `force` re-provides every key even after a
+   *  successful round, which is required after a relay/bootstrap restart wipes in-memory Kad-DHT records. */
+  provideInBackground({ retryMs = 60000, force = false } = {}) {
+    const keys = this.capKeys || [];
+    if (!keys.length) return Promise.resolve();
     const want = keys.join();
-    if (this.providing || this.providedKey === want) return this.providing || Promise.resolve();
-    if (this.provideWant === want && Date.now() - (this.provideAt || 0) < retryMs) return Promise.resolve();
-    if (this.provideWant !== want) this.provideDone = new Set();
+    if (this.providing) {
+      if (!force) return this.providing;
+      return this.providing.then(() => this.provideInBackground({ retryMs, force: true }));
+    }
+    if (!force && this.providedKey === want) return Promise.resolve();
+    if (!force && this.provideWant === want && Date.now() - (this.provideAt || 0) < retryMs) return Promise.resolve();
+    if (force || this.provideWant !== want) this.provideDone = new Set();
     this.provideWant = want;
     this.provideAt = Date.now();
-    const todo = keys.filter((k) => !this.provideDone.has(k));
+    const todo = force ? keys : keys.filter((k) => !this.provideDone.has(k));
     this.providing = this.p2p
       .provide(todo)
       .then((done) => {
@@ -399,12 +407,112 @@ export class ProviderNode {
         if (keys.every((k) => this.provideDone.has(k))) this.providedKey = want;
         else this.log(`[${this.name}] DHT announce: ${keys.length - this.provideDone.size}/${keys.length} key(s) not announced yet (retry in ${Math.round(retryMs / 1000)} s; gossip offers unaffected)`);
       })
-      .catch(() => {})
+      .catch((e) => {
+        this.log(`[${this.name}] DHT announce failed: ${String((e && e.message) || e).slice(0, 160)}`);
+      })
       .finally(() => {
         this.providing = null;
         this.provideAt = Date.now(); // the retry clock starts when a round ends
       });
     return this.providing;
+  }
+  /** How often a live provider re-puts its capability/tool DHT records (default 4 min). COD_DHT_PROVIDE_MS overrides. */
+  dhtProvideIntervalMs() {
+    if (this.dhtProvideEveryMs != null && Number.isFinite(Number(this.dhtProvideEveryMs))) return Math.max(0, Number(this.dhtProvideEveryMs));
+    const env = Number(process.env.COD_DHT_PROVIDE_MS);
+    if (process.env.COD_DHT_PROVIDE_MS != null && Number.isFinite(env) && env >= 0) return env;
+    return 4 * 60e3;
+  }
+  dhtReannounceWaitMs() {
+    if (this.dhtReannounceDebounceMs != null && Number.isFinite(Number(this.dhtReannounceDebounceMs))) return Math.max(0, Number(this.dhtReannounceDebounceMs));
+    const env = Number(process.env.COD_DHT_REANNOUNCE_DEBOUNCE_MS);
+    if (process.env.COD_DHT_REANNOUNCE_DEBOUNCE_MS != null && Number.isFinite(env) && env >= 0) return env;
+    return 5000;
+  }
+  peerIdsFromAddrs(addrs) {
+    const ids = new Set();
+    for (const a of addrs || []) {
+      const s = String(a);
+      const i = s.lastIndexOf("/p2p/");
+      if (i < 0) continue;
+      const id = s.slice(i + 5).split("/")[0];
+      if (id) ids.add(id);
+    }
+    return ids;
+  }
+  /** Bootstrap, configured relays, and relays learned by RelayNet: a reconnect to one of these is when the DHT is most
+   *  likely to have been wiped (starter/relay restart). */
+  isBootstrapOrRelay(peerId) {
+    const id = String(peerId || "");
+    if (!id) return false;
+    const ids = this.peerIdsFromAddrs([...(this.p2p?.opts?.bootstrap || []), ...(this.p2p?.opts?.relays || [])]);
+    const seen = this.p2p?.relayNet?.relaysSeen;
+    if (seen && typeof seen.keys === "function") for (const k of seen.keys()) ids.add(String(k));
+    return ids.has(id);
+  }
+  /** Re-put capability and tool DHT records. Errors are logged; a failed round must not crash the provider. */
+  async reannounceDht(reason = "periodic") {
+    if (this._dhtWatchStopped) return;
+    try {
+      if (!this.capKeys || !this.capKeys.length) return;
+      await this.provideInBackground({ force: true, retryMs: 0 });
+    } catch (e) {
+      this.log(`[${this.name}] DHT re-announce (${reason}) failed: ${String((e && e.message) || e).slice(0, 160)}`);
+    }
+  }
+  scheduleDhtReannounce(reason) {
+    if (this._dhtWatchStopped) return;
+    if (this._dhtReannounceTimer) return;
+    const wait = this.dhtReannounceWaitMs();
+    const run = () => {
+      this._dhtReannounceTimer = null;
+      this.reannounceDht(reason);
+    };
+    if (wait <= 0) {
+      run();
+      return;
+    }
+    this._dhtReannounceTimer = setTimeout(run, wait);
+    this._dhtReannounceTimer.unref?.();
+  }
+  /** After start: re-announce DHT records on bootstrap/relay reconnect (debounced) and on a periodic timer. */
+  startDhtReannounce() {
+    this.stopDhtReannounce();
+    this._dhtWatchStopped = false;
+    const node = this.p2p?.node;
+    if (node && typeof node.addEventListener === "function") {
+      this._onDhtPeerConnect = (e) => {
+        try {
+          const id = e && e.detail != null ? String(e.detail) : "";
+          if (this.isBootstrapOrRelay(id)) this.scheduleDhtReannounce("reconnect");
+        } catch (err) {
+          this.log(`[${this.name}] DHT reconnect watch: ${String((err && err.message) || err).slice(0, 160)}`);
+        }
+      };
+      node.addEventListener("peer:connect", this._onDhtPeerConnect);
+    }
+    const every = this.dhtProvideIntervalMs();
+    if (every > 0) {
+      this._dhtProvideTimer = setInterval(() => {
+        this.reannounceDht("periodic").catch((e) => this.log(`[${this.name}] DHT re-announce (periodic) failed: ${String((e && e.message) || e).slice(0, 160)}`));
+      }, every);
+      this._dhtProvideTimer.unref?.();
+    }
+  }
+  stopDhtReannounce() {
+    this._dhtWatchStopped = true;
+    if (this._dhtReannounceTimer) {
+      clearTimeout(this._dhtReannounceTimer);
+      this._dhtReannounceTimer = null;
+    }
+    if (this._dhtProvideTimer) {
+      clearInterval(this._dhtProvideTimer);
+      this._dhtProvideTimer = null;
+    }
+    try {
+      if (this._onDhtPeerConnect && this.p2p?.node && typeof this.p2p.node.removeEventListener === "function") this.p2p.node.removeEventListener("peer:connect", this._onDhtPeerConnect);
+    } catch {}
+    this._onDhtPeerConnect = null;
   }
   // ------------------------------------------------------------ market (asks, accepts)
   loadAskFile() {

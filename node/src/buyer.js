@@ -12,7 +12,7 @@ import { peerIdFromBytes, jobRoot } from "./provider.js";
 import { S, loadPricing } from "./shared.js";
 import { MarketBook, reference, newBidId, fetchMarketSnapshot, chainFillVerifier, publicArgs, stableKey, askFreshMsFor } from "./market.js";
 import { GasRouter } from "./gas.js";
-import { gpuClaimCheck, modelKind, normalizeWant, unmet } from "./models.js";
+import { gpuClaimCheck, modelKind, normalizeWant, unmet, slug } from "./models.js";
 import { QualityBook, QualityPrefs, rankAccepts, rankFactor } from "./quality.js";
 import { rpcUrlsOf } from "./chain.js";
 import { disputeState, pendingDraw, callDraw, sendAppeal, jobAt, MAX_DRAW_AGE, staleDrawHarmful, isSequencerGrace } from "./dispute-adapter.js";
@@ -31,6 +31,46 @@ const JOB_DEADLINE_MAX_SEC = 3600; // funds of a no-show provider come back with
  */
 /** Availability readings are re-announced about every 10 s; older than this (3 missed announcements) = stale. */
 export const AVAIL_FRESH_MS = Number(process.env.COD_AVAIL_FRESH_MS) > 0 ? Number(process.env.COD_AVAIL_FRESH_MS) : 35000;
+/** Gossip offers older than this are ignored by Buyer.start ingest and by discover()'s gossip fallback (5 min). */
+export const OFFER_FRESH_MS = Number(process.env.COD_OFFER_FRESH_MS) > 0 ? Number(process.env.COD_OFFER_FRESH_MS) : 5 * 60000;
+
+const uniqAddrs = (addrs) => {
+  const out = [];
+  for (const a of addrs || []) {
+    const s = String(a || "");
+    if (s && !out.includes(s)) out.push(s);
+  }
+  return out;
+};
+
+/** True when a signed gossip offer advertises the DHT capability key discover() was asked for. */
+export function offerMatchesCapability(offer, capability) {
+  if (!offer || typeof capability !== "string" || !capability) return false;
+  const caps = Array.isArray(offer.capabilities) ? offer.capabilities : [];
+  if (caps.includes(capability)) return true;
+  if (capability.startsWith("/cod/tool/")) {
+    const tool = capability.slice("/cod/tool/".length);
+    return Array.isArray(offer.tools) && offer.tools.includes(tool);
+  }
+  const model = /^\/cod\/(llm|image|audio)\/(.+)$/.exec(capability);
+  if (model) {
+    const list = (offer.models && offer.models[model[1]]) || [];
+    return list.some((m) => m && slug(m.id) === model[2]);
+  }
+  if (capability === "/cod/host") return !!offer.hosting || (Array.isArray(offer.tools) && offer.tools.includes("host"));
+  const classTool = { "/cod/llm": "llm_chat", "/cod/cpu": "run_cpu_task", "/cod/audio": "transcribe_audio" }[capability];
+  if (classTool) return Array.isArray(offer.tools) && offer.tools.includes(classTool);
+  if (capability === "/cod/image") return Array.isArray(offer.tools) && offer.tools.some((t) => t === "generate_image" || t === "upscale_image" || t === "remove_background");
+  const gpu = /^\/cod\/gpu\/(\d+)gb$/.exec(capability);
+  if (gpu) {
+    const need = Number(gpu[1]);
+    return (offer.gpus || []).some((g) => {
+      const vram = g && g.vramFreeGb != null && Number.isFinite(Number(g.vramFreeGb)) ? Number(g.vramFreeGb) : Number(g && g.vramGb) || 0;
+      return vram >= need;
+    });
+  }
+  return false;
+}
 
 export function deadlineBase(chainSec, wallSec = Math.floor(Date.now() / 1000)) {
   return chainSec + Math.min(3600, Math.max(0, wallSec - chainSec));
@@ -220,7 +260,7 @@ export class Buyer {
     this.gas = new GasRouter({ chain: this.chain, cfg: this.cfg, signer: this.signer, p2p: this.p2p, relayer: this.relayerPeer, log: this.log });
     if (this.c.ratings) this.quality = new QualityBook({ contract: this.c.ratings });
     const onOffer = (o, from) => {
-      if (!o || o.peerId !== from || !verifyOfferSig(o) || Date.now() - o.ts > 5 * 60000 || o.chainId !== this.cfg.chainId) return;
+      if (!o || o.peerId !== from || !verifyOfferSig(o) || Date.now() - o.ts > OFFER_FRESH_MS || o.chainId !== this.cfg.chainId) return;
       if (o.kind === "offer" || o.kind === "avail") o = cleanOffer(o); // audit t346 #11: signed, but the fields are peer-written
       if (!o) return;
       if (o.kind === "offer") {
@@ -294,17 +334,76 @@ export class Buyer {
     const peerProven = this.c.registry.peerProven ? await this.c.registry.peerProven(ethers.keccak256(pidBytes)).catch(() => false) : false; // RT4-01
     return { wallet, peerProven, stake: p.stake, stakeUsd: usd(p.stake), trusted: p.stake > 0n, score: Number(score) / 10000, completed: Number(rep.completed), failed: Number(rep.failed), disputesLost: Number(rep.disputesLost), quality, blocked: this.prefs.blocked(wallet, peerId) };
   }
+  /** Live dial addresses for a peer: offer addrs, open connections, then the peer store (incl. /p2p-circuit). */
+  async livePeerAddrs(peerId, offer) {
+    const addrs = [];
+    const add = (a) => {
+      const s = a && typeof a.toString === "function" ? a.toString() : String(a || "");
+      if (s && !addrs.includes(s)) addrs.push(s);
+    };
+    for (const a of (offer && offer.addrs) || []) add(a);
+    const node = this.p2p && this.p2p.node;
+    if (!node) return addrs;
+    let pid = peerId;
+    try {
+      pid = (await import("@libp2p/peer-id")).peerIdFromString(peerId);
+    } catch {}
+    try {
+      for (const c of node.getConnections?.(pid) || []) add(c.remoteAddr);
+    } catch {}
+    try {
+      const rec = await node.peerStore?.get?.(pid);
+      for (const x of rec?.addresses || []) add(x.multiaddr);
+    } catch {}
+    return addrs;
+  }
+  /** Fresh, signature-verified gossip offer that matches the requested capability (discover fallback). */
+  gossipOfferForDiscover(offer, capability, now = Date.now(), freshMs = OFFER_FRESH_MS) {
+    if (!offer || typeof offer.peerId !== "string") return false;
+    if (!verifyOfferSig(offer)) return false;
+    if (offer.chainId != null && this.cfg && offer.chainId !== this.cfg.chainId) return false;
+    const ts = Number(offer.ts);
+    if (!Number.isFinite(ts) || now - ts > freshMs) return false;
+    return offerMatchesCapability(offer, capability);
+  }
   /** DHT provider records for a capability key (e.g. /cod/gpu/12gb, /cod/llm, /cod/host), merged with gossip offers. */
-  async discover(capability, { timeoutMs = 8000, trustedOnly = false } = {}) {
-    const found = await this.p2p.findProviders(capability, { timeoutMs });
-    const out = [];
+  async discover(capability, { timeoutMs = 8000, trustedOnly = false, offerFreshMs = OFFER_FRESH_MS } = {}) {
+    let found = [];
+    try {
+      found = (await this.p2p.findProviders(capability, { timeoutMs })) || [];
+    } catch {
+      found = [];
+    }
+    const byPeer = new Map();
     for (const f of found) {
+      if (!f || !f.peerId) continue;
+      byPeer.set(f.peerId, { peerId: f.peerId, addrs: uniqAddrs(f.addrs), viaDht: true, viaGossip: false });
+    }
+    const now = Date.now();
+    for (const offer of this.offers.values()) {
+      if (!this.gossipOfferForDiscover(offer, capability, now, offerFreshMs)) continue;
+      const live = await this.livePeerAddrs(offer.peerId, offer);
+      const prev = byPeer.get(offer.peerId);
+      if (prev) {
+        prev.addrs = uniqAddrs([...prev.addrs, ...live]);
+        prev.viaGossip = true;
+      } else {
+        byPeer.set(offer.peerId, { peerId: offer.peerId, addrs: live, viaDht: false, viaGossip: true });
+      }
+    }
+    for (const f of byPeer.values()) {
+      if (f.viaGossip) continue; // already merged live addrs above
+      f.addrs = uniqAddrs([...f.addrs, ...(await this.livePeerAddrs(f.peerId, this.offers.get(f.peerId)))]);
+    }
+    const out = [];
+    for (const f of byPeer.values()) {
       const chain = await this.verifyPeer(f.peerId);
       if (!chain) continue; // not registered / inactive: ignore (Sybil spam)
       if (trustedOnly && !chain.trusted) continue;
       const offer = this.offers.get(f.peerId);
-      if (offer && offer.wallet.toLowerCase() !== chain.wallet.toLowerCase()) continue; // gossip lies about wallet
-      out.push({ peerId: f.peerId, addrs: f.addrs, ...chain, name: offer && offer.name, tools: offer && offer.tools, models: offer && offer.models, gpus: offer && offer.gpus, gpuClaim: offer ? gpuClaimCheck(offer) : undefined, hosting: offer && offer.hosting, available: this.avail.get(f.peerId) || null, load: this.loadState(f.peerId), via: "dht" + (offer ? "+gossip" : "") });
+      if (offer && offer.wallet && chain.wallet && offer.wallet.toLowerCase() !== chain.wallet.toLowerCase()) continue; // gossip lies about wallet
+      const via = f.viaDht && (f.viaGossip || offer) ? "dht+gossip" : f.viaDht ? "dht" : "gossip";
+      out.push({ peerId: f.peerId, addrs: f.addrs, ...chain, name: offer && offer.name, tools: offer && offer.tools, models: offer && offer.models, gpus: offer && offer.gpus, gpuClaim: offer ? gpuClaimCheck(offer) : undefined, hosting: offer && offer.hosting, available: this.avail.get(f.peerId) || null, load: this.loadState(f.peerId), via });
     }
     // not blocklisted first, then quality (buyer ratings), then reputation (completed / failed / disputes)
     return out.sort((a, b) => a.blocked - b.blocked || rankFactor(a.quality) - rankFactor(b.quality) || b.score - a.score || b.completed - a.completed);
