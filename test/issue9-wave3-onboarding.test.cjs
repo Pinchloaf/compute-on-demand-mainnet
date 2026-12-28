@@ -13,6 +13,15 @@ test("Base mainnet chain.json includes the live WSS bootstrap relay", () => {
   assert.ok(chain.bootstrap.includes(RELAY));
 });
 
+test("buyer payment flow approves the escrow before a gasless-to-self-pay fallback", () => {
+  const buyer = fs.readFileSync(path.join(ROOT, "node/src/buyer.js"), "utf8");
+  const gas = fs.readFileSync(path.join(ROOT, "node/src/gas.js"), "utf8");
+  assert.match(buyer, /maySelfPayGas/);
+  assert.match(buyer, /if \(await this\.maySelfPayGas\(\)\) \{\s*await this\.wallet\.ensureAllowance/);
+  assert.match(gas, /relayOrSelf\("createJobWithSig"/);
+  assert.match(gas, /relayOrSelf\("openSessionWithSig"/);
+});
+
 test("docs scroll offset is not doubled and dashboard zero-provider bars have no minimum width", () => {
   const docs = fs.readFileSync(path.join(ROOT, "docs/index.html"), "utf8");
   assert.match(docs, /scroll-padding-top/);

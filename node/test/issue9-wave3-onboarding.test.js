@@ -15,7 +15,7 @@ import { proposeAsks } from "../src/onboarding.js";
 import { MarketBook } from "../src/market.js";
 import { StarterNode } from "../src/starter.js";
 import { pullChunks } from "../src/delivery.js";
-import { cleanLabel } from "../src/buyer.js";
+import { Buyer, cleanLabel } from "../src/buyer.js";
 import { formatReleaseVersion } from "../src/easy/updates.js";
 import { BatchRunner } from "../src/batch.js";
 import { loadPricing } from "../src/shared.js";
@@ -171,6 +171,78 @@ test("clamped onboarding asks omit the unused markdown, labels keep emoji, pullC
   let calls = 0;
   await assert.rejects(pullChunks(async () => { calls++; throw new Error("reset"); }, 4, { maxFailures: 1, backoffMs: 0 }), /reset/);
   assert.equal(calls, 1);
+});
+
+test("gasless buyer with ETH approves the escrow before createJob can fall back to self-pay", async () => {
+  const mk = (eth) => {
+    const b = Object.create(Buyer.prototype);
+    const order = [];
+    const qProv = "0x" + "aa".repeat(20);
+    const specHash = "0x" + "11".repeat(32);
+    Object.assign(b, {
+      log() {}, jobs: new Map(),
+      signer: { address: "0x" + "bb".repeat(20) },
+      chain: {
+        send: async () => ({ timestamp: "0x" + Math.floor(Date.now() / 1000).toString(16) }),
+        getBalance: async () => eth,
+      },
+      cfg: { escrow: "0x" + "22".repeat(20), chainId: 8453 },
+      c: { escrow: { interface: { parseLog: (l) => l.parsed } } },
+      wallet: { reserveSpend: () => ({ commit() {}, cancel() {} }), ensureAllowance: async () => { order.push("approve"); } },
+      reserveCapacity: async () => {},
+      assertFunds: async (_amount, _what, opts) => { if (opts && opts.allowance) order.push("allowance-check"); },
+      gas: {
+        gasless: async () => true,
+        maxRelayFee: 0n,
+        createJob: async () => {
+          order.push("createJob");
+          if (eth > 0n && !order.includes("approve")) throw new Error("transferFrom failed: allowance $0");
+          return { hash: "0xtx", logs: [{ parsed: { name: "JobCreated", args: { id: 3n, amount: 10000n, provider: qProv, specHash } } }] };
+        },
+      },
+      p2p: { request: async () => ({}) },
+      deliver: async () => ({ status: "Released" }),
+      relayFeeMax: async () => 0n,
+    });
+    return { b, order, qProv, specHash };
+  };
+  const funded = mk(ethers.parseEther("0.000013"));
+  await funded.b.payAndRun(
+    { peerId: "12D3KooWx", addrs: [], wallet: funded.qProv },
+    { tool: "run_cpu_task", args: {}, priceUsd: 0.01, wallet: funded.qProv, specHash: funded.specHash, requireEncryption: false },
+    { disputable: false },
+  );
+  assert.deepEqual(funded.order, ["approve", "allowance-check", "createJob"]);
+
+  const empty = mk(0n);
+  await empty.b.payAndRun(
+    { peerId: "12D3KooWx", addrs: [], wallet: empty.qProv },
+    { tool: "run_cpu_task", args: {}, priceUsd: 0.01, wallet: empty.qProv, specHash: empty.specHash, requireEncryption: false },
+    { disputable: false },
+  );
+  assert.deepEqual(empty.order, ["createJob"]);
+});
+
+test("GasRouter.createJob falls back to self-pay when the relayer fails and the wallet still has ETH", async () => {
+  const logs = [];
+  const signer = { address: "0x" + "bb".repeat(20), signTypedData: async () => "0x" + "11".repeat(65) };
+  const g = new GasRouter({
+    chain: { getBalance: async () => ethers.parseEther("0.000013"), send: async () => ({ timestamp: "0x" + Math.floor(Date.now() / 1000).toString(16) }) },
+    cfg: CFG, signer, p2p: { findProviders: async () => [] }, minEth: "0.00005", log: (m) => logs.push(m),
+  });
+  assert.equal(await g.gasless(), true);
+  g.permit = async () => ({ value: "10000", deadline: 1, v: 27, r: "0x" + "11".repeat(32), s: "0x" + "22".repeat(32) });
+  g.relay = async () => { throw Object.assign(new Error("no relayer"), { code: "no_gas" }); };
+  let selfPaid = null;
+  g.c = { escrow: { createJob: async (...args) => { selfPaid = args; return { wait: async () => ({ logs: [] }), hash: "0xself" }; } } };
+  g.direct = async (tx) => { const t = await tx; return { hash: t.hash, relayed: false, logs: [] }; };
+  const rc = await g.createJob({ provider: "0x" + "aa".repeat(20), amount: 10000n, deadline: Math.floor(Date.now() / 1000) + 600, specHash: "0x" + "11".repeat(32), capBit: 1, requireDisputable: false, maxRelayFee: 0n });
+  assert.equal(rc.relayed, false);
+  assert.ok(selfPaid);
+  assert.match(logs.join("\n"), /sending it with this wallet's own ETH/);
+
+  g.chain.getBalance = async () => 0n;
+  await assert.rejects(g.createJob({ provider: "0x" + "aa".repeat(20), amount: 10000n, deadline: Math.floor(Date.now() / 1000) + 600, specHash: "0x" + "11".repeat(32), capBit: 1 }), /no relayer/);
 });
 
 test("release versions render as semver, docs match the live tree, wizard uses consent", () => {

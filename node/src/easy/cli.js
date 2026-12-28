@@ -9,16 +9,22 @@
 //   mcp-entry              print the entry the setup writes into mcp.json
 // Data: COD_EASY_HOME (default ~/.compute-on-demand). Base Sepolia testnet, unless this is the reviewed mainnet release
 // (network.json "releaseChannel": "mainnet", Base mainnet 8453).
-import { layout, network } from "./paths.js";
-import * as SC from "./seller-control.js";
-import * as SU from "./setup.js";
-import { formatReleaseVersion } from "./updates.js";
 
+const USAGE = "usage: cli.js setup | mcp | seller | status [--json] | start | stop | pause | resume | enable | connect | disconnect | mcp-entry";
 const [cmd, ...rest] = process.argv.slice(2);
 const has = (f) => rest.includes(f);
 const print = (o) => console.log(typeof o === "string" ? o : JSON.stringify(o, null, 2));
 
 async function main() {
+  // Print usage before loading setup/wallet modules so `cli.js` with no args works on a fresh checkout.
+  if (!cmd) {
+    print(USAGE);
+    return;
+  }
+  const { layout, network } = await import("./paths.js");
+  const SC = await import("./seller-control.js");
+  const SU = await import("./setup.js");
+  const { formatReleaseVersion } = await import("./updates.js");
   const L = layout();
   switch (cmd) {
     case "setup": {
@@ -65,10 +71,8 @@ async function main() {
       network(L);
       return print({ mcpServers: { "compute-on-demand": SU.mcpEntryFor(L) } });
     default:
-      print(
-        "usage: cli.js setup | mcp | seller | status [--json] | start | stop | pause | resume | enable | connect | disconnect | mcp-entry"
-      );
-      process.exit(cmd ? 1 : 0);
+      print(USAGE);
+      process.exit(1);
   }
 }
 main().catch((e) => {
