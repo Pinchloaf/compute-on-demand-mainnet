@@ -63,6 +63,11 @@ export function layout(env = process.env, appRoot = env.COD_EASY_APP_ROOT || APP
   };
 }
 
+export function tcpPort(v, fallback = 4001) {
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : fallback;
+}
+
 export function settings(L) {
   return readJson(L.settings, {}) || {};
 }
@@ -101,7 +106,7 @@ export function network(L) {
   const keys = Array.isArray(n.seedKeys) ? n.seedKeys.map(String).filter((k) => /^ed25519:[A-Za-z0-9_-]{43}$/.test(k)).slice(0, 8) : [];
   const releaseMirrors = Array.isArray(n.releaseMirrors) ? n.releaseMirrors.map(String).filter((u) => /^https:\/\/[^\s,]+$/.test(u)).slice(0, 8) : [];
   const releaseHosts = Array.isArray(n.releaseHosts) ? n.releaseHosts.map(String).slice(0, 32) : [];
-  return { name: n.name || (channel === MAINNET_CHANNEL ? "base" : "base-sepolia"), chainId: id, releaseChannel: channel, mainnet: channel === MAINNET_CHANNEL, releaseMirrors, releaseHosts, releaseVersion: Number(n.releaseVersion) || 0, chainFile, chain, bootstrap: addrs(n.bootstrap), relays: addrs(n.relays), seedMirrors: mirrors, seedKeys: keys, lan: n.lan !== false, sellerPort: Number(n.sellerPort) || 4001 };
+  return { name: n.name || (channel === MAINNET_CHANNEL ? "base" : "base-sepolia"), chainId: id, releaseChannel: channel, mainnet: channel === MAINNET_CHANNEL, releaseMirrors, releaseHosts, releaseVersion: Number(n.releaseVersion) || 0, chainFile, chain, bootstrap: addrs(n.bootstrap), relays: addrs(n.relays), seedMirrors: mirrors, seedKeys: keys, lan: n.lan !== false, sellerPort: tcpPort(n.sellerPort, 4001) };
 }
 
 /** Peer id of the local seller (from its saved key), or null before the seller ever ran. */
@@ -134,7 +139,7 @@ function baseEnv(env) {
 /** Environment of the background seller: listens on all interfaces, LAN discovery, bootstrap/relays from network.json. */
 export function sellerEnv(L, net, env = process.env) {
   const s = settings(L);
-  const port = Number(s.sellerPort) || net.sellerPort;
+  const port = tcpPort(s.sellerPort, net.sellerPort);
   return {
     ...baseEnv(env),
     COD_NODE_HOME: L.seller,
@@ -156,7 +161,7 @@ export function sellerEnv(L, net, env = process.env) {
  */
 export async function buyerEnv(L, net, env = process.env) {
   const s = settings(L);
-  const port = Number(s.sellerPort) || net.sellerPort;
+  const port = tcpPort(s.sellerPort, net.sellerPort);
   const boot = [...net.bootstrap];
   const pid = s.mode && s.mode.sell ? await sellerPeerId(L) : null;
   if (pid) boot.push(`/ip4/127.0.0.1/tcp/${port}/p2p/${pid}`);

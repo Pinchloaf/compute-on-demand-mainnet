@@ -18,10 +18,14 @@ const GPU_ENV = ["CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DE
 const SECRETISH = /(KEY|TOKEN|SECRET|PASS|PWD|SEED|MNEMONIC|PRIVATE|AUTH|CREDENTIAL|COOKIE|SESSION)/i;
 
 /** A fresh env object with only allowlisted variables from `src`, plus `extra` (explicit, caller-owned values). */
-function minimalEnv(src = process.env, extra = {}, { docker = false, gpu = false } = {}) {
+function minimalEnv(src = process.env, extra = {}, { docker = false, gpu = false, platform = process.platform } = {}) {
   const allow = new Set([...BASE_ENV, ...(docker ? DOCKER_ENV : []), ...(gpu ? GPU_ENV : [])]);
+  const allowLc = platform === "win32" ? new Set([...allow].map((k) => k.toLowerCase())) : null;
   const out = {};
-  for (const [k, v] of Object.entries(src || {})) if (allow.has(k) && v != null && !SECRETISH.test(k)) out[k] = String(v);
+  for (const [k, v] of Object.entries(src || {})) {
+    const allowed = allow.has(k) || (allowLc && allowLc.has(String(k).toLowerCase()));
+    if (allowed && v != null && !SECRETISH.test(k)) out[k] = String(v);
+  }
   return { ...out, ...extra };
 }
 /** child_process.spawn with the minimal environment (opts.env is treated as `extra`). */

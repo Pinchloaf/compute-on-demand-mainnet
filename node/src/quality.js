@@ -52,9 +52,11 @@ export class QualityPrefs {
     return { minStars: this.v.minStars, strict: this.v.strict, blocklist: [...this.v.blocklist] };
   }
   set({ minStars, strict, block = [], unblock = [] } = {}) {
-    if (minStars !== undefined) this.v.minStars = validStars(minStars, true);
-    if (strict !== undefined) this.v.strict = !!strict;
-    const bl = new Set(this.v.blocklist);
+    // Stage every field first so a rejected edit cannot leave live prefs ahead of disk.
+    const next = { minStars: this.v.minStars, strict: this.v.strict, blocklist: [...this.v.blocklist] };
+    if (minStars !== undefined) next.minStars = validStars(minStars, true);
+    if (strict !== undefined) next.strict = !!strict;
+    const bl = new Set(next.blocklist);
     for (const x of [].concat(block || [])) {
       const id = normId(x);
       if (!id) throw Object.assign(new Error(`not a wallet address or peer id: ${x}`), { code: "bad_id" });
@@ -62,7 +64,8 @@ export class QualityPrefs {
     }
     for (const x of [].concat(unblock || [])) bl.delete(normId(x));
     if (bl.size > 1000) throw new Error("blocklist is limited to 1000 entries");
-    this.v.blocklist = [...bl];
+    next.blocklist = [...bl];
+    this.v = next;
     if (this.file) {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       fs.writeFileSync(this.file, JSON.stringify(this.v, null, 2));
@@ -78,6 +81,7 @@ function validStars(v, nullable) {
   if (v == null || v === "") {
     if (nullable) return null;
   }
+  if (typeof v === "boolean") throw Object.assign(new Error("min_stars must be between 1 and 5 (or null to turn it off)"), { code: "bad_stars" });
   const n = Number(v);
   if (!Number.isFinite(n) || n < 1 || n > 5) throw Object.assign(new Error("min_stars must be between 1 and 5 (or null to turn it off)"), { code: "bad_stars" });
   return n;

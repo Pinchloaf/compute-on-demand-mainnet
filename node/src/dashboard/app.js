@@ -15,8 +15,8 @@ function dl(id, pairs) { const d = $(id); d.replaceChildren(); for (const [k, v]
 const yn = (v) => (v == null ? el("span", "?", "mut") : el("span", v ? "yes" : "no", v ? "yes" : "no"));
 function render(s) {
   const st = $("status");
-  st.textContent = s.chain.configured ? (s.chain.ok ? `chain OK · block ${s.chain.block}` : "chain error") : "no chain configured";
-  st.className = "pill " + (s.chain.ok ? "ok" : s.chain.configured ? "bad" : "");
+  st.textContent = !s.chain.configured ? "no chain configured" : s.chain.pending ? "chain loading…" : s.chain.stale ? `chain stale · block ${s.chain.block}` : s.chain.ok ? `chain OK · block ${s.chain.block}` : "chain error";
+  st.className = "pill " + (s.chain.ok && !s.chain.stale ? "ok" : s.chain.stale ? "warn" : s.chain.configured && !s.chain.pending ? "bad" : "");
   const tiles = [["agents connected", s.peers.agents], ["registered on-chain", s.peers.registered], ["providers online", s.providersOnline], ["relay circuits", s.relay.activeCircuits], ["DHT routing table", s.dht.routingTableSize], ["gossip msgs/min", s.gossip.perMinute], ["jobs done (1h)", s.jobs.lastHour.completed]];
   $("tiles").replaceChildren(...tiles.map(([k, v]) => { const t = el("div", null, "tile"); t.append(el("b", v), el("span", k)); return t; }));
   const caps = $("caps"); caps.replaceChildren();
@@ -28,14 +28,14 @@ function render(s) {
   const j = s.jobs;
   table("jobs", ["window", "completed", "failed", "challenged", "volume"], [["last hour", j.lastHour], ["last day", j.lastDay], ["all (scanned)", j.allTime]].map(([k, w]) => [k, w.completed, w.failed, w.challenged, usd(w.volumeUsd)]));
   const c = s.chain;
-  dl("chain", c.configured ? [["status", c.ok ? "connected" : "error: " + (c.error || "")], ["network", c.network], ["block", c.block], ["rpc latency", c.latencyMs != null ? c.latencyMs + " ms" : null], ["registered providers", c.registeredProviders], ["arbiter", c.arbiter]] : [["status", "not configured"], ["hint", "copy the network's chain.json into the node home to see jobs and volume"]]);
+  dl("chain", c.configured ? [["status", c.pending ? "loading" : c.stale ? "stale: " + (c.error || "refresh failed") : c.ok ? "connected" : "error: " + (c.error || "")], ["network", c.network], ["block", c.block], ["rpc latency", c.latencyMs != null ? c.latencyMs + " ms" : null], ["registered providers", c.registeredProviders], ["arbiter", c.arbiter]] : [["status", "not configured"], ["hint", "copy the network's chain.json into the node home to see jobs and volume"]]);
   const rows = Object.entries(s.market.stats).filter(([, m]) => m.openBids || m.providersAsking || m.fills24h).map(([t, m]) => [t, m.openBids, m.bestBidRatio != null ? m.bestBidRatio.toFixed(2) + "×" : "–", m.bestAskRatio != null ? m.bestAskRatio.toFixed(2) + "×" : "–", m.providersAsking, m.medianFillRatio != null ? m.medianFillRatio.toFixed(2) + "×" : "–", usd(m.lastFillUsd), `${m.fills1h} / ${m.fills24h}`, usd(m.volume24hUsd), m.recentFills.map((f) => usd(f.priceUsd)).join(", ") || "–"]);
   table("market", ["job type", "open bids", "best bid", "best ask", "asks", "median fill", "last fill", "fills 1h/24h", "volume 24h", "recent fills"], rows);
   table("models", ["kind", "model", "details", "providers", "best ask", "median fill", "fills 24h"], (s.modelsOnline || []).map((m) => [m.kind, m.id, m.kind === "llm" ? [m.paramsB != null ? m.paramsB + "B" : null, m.quant, m.contextLength ? m.contextLength + " ctx" : null, m.tokensPerSec ? m.tokensPerSec + " tok/s" : null].filter(Boolean).join(" · ") : m.kind === "image" ? [m.family, m.maxResolution ? "max " + m.maxResolution + "px" : null, (m.loras || []).length ? "LoRAs: " + m.loras.join(", ") : null].filter(Boolean).join(" · ") : "–", m.providers, m.bestAskRatio != null ? m.bestAskRatio.toFixed(2) + "×" : "–", m.medianFillRatio != null ? m.medianFillRatio.toFixed(2) + "×" : "–", m.fills24h]));
   table("bids", ["bid", "job type", "max price", "list price", "trusted only", "expires in"], s.market.openBids.map((b) => [short(b.bidId, 4), b.tool, usd(b.maxPriceUsd), usd(b.refUsd), b.trustedOnly ? "yes" : "no", b.expiresInSec + "s"]));
   table("peers", ["peer id", "name", "wallet", "on-chain", "trusted", "reputation", "quality", "capabilities", "models", "link"], s.peers.list.map((p) => [short(p.peerId), p.name || "–", short(p.wallet, 5), yn(p.registered), yn(p.trusted), p.reputation != null ? p.reputation + "%" : "–", p.quality ? (p.quality.ratings ? `${p.quality.stars.toFixed(2)}★ (${p.quality.ratings} ratings, ${p.quality.raters} buyers)` : "unrated") : "–", p.capabilities.map((x) => x.replace("/cod/", "")).join(" ") || "–", (p.models || []).join(", ") || "–", p.relayed ? "relayed" : p.direction || "–"]));
   const n = s.node;
-  dl("node", [["peer id", n.peerId], ["uptime", dur(n.uptimeSec)], ["process", `CPU ${n.cpuPct}% · RAM ${n.rssMb} MB (heap ${n.heapMb} MB)`], ["system", `load ${n.systemLoad.join(" / ")} · free ${n.systemFreeMemMb} / ${n.systemTotalMemMb} MB`], ["platform", n.platform], ["share these addresses", n.addrs.join("\n")]]);
+  dl("node", [["peer id", n.peerId], ["uptime", dur(n.uptimeSec)], ["process", `CPU ${n.cpuPct}% · RAM ${n.rssMb} MiB (heap ${n.heapMb} MiB)`], ["system", `load ${n.systemLoad.join(" / ")} · free ${n.systemFreeMemMb} / ${n.systemTotalMemMb} MiB`], ["platform", n.platform], ["share these addresses", n.addrs.join("\n")]]);
 }
 let pollSeq = 0, appliedSeq = 0;
 async function tick() {

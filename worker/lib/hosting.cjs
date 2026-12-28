@@ -34,7 +34,6 @@ function imageRef(name) {
 const HELPER_IMAGE_NAME = "node:22-bookworm-slim";
 const NETS = ["none", "allowlist", "internet"];
 const LIMITS = { maxSessions: 8, maxCpus: 16, maxRamGb: 64, maxGpus: 2, maxDiskGb: 100 };
-const HOURS = /^\d{2}:\d{2}-\d{2}:\d{2}$/;
 const SESSION_UID = "10001:10001";
 
 function sanitize(h = {}, ceiling = null) {
@@ -46,7 +45,7 @@ function sanitize(h = {}, ceiling = null) {
     maxRamGb: num(h.maxRamGb, LIMITS.maxRamGb, 4),
     maxGpus: Math.round(num(h.maxGpus, LIMITS.maxGpus, 0)),
     maxDiskGb: num(h.maxDiskGb, LIMITS.maxDiskGb, 10),
-    allowedHours: HOURS.test(String(h.allowedHours || "")) ? h.allowedHours : "00:00-24:00",
+    allowedHours: require("./daemon-hours.cjs").validHours(h.allowedHours) ? h.allowedHours : "00:00-24:00",
     networkPolicies: Array.isArray(h.networkPolicies) ? h.networkPolicies.filter((n) => NETS.includes(n)) : ["none"],
     allowedImages: Array.isArray(h.allowedImages) ? h.allowedImages.filter((i) => APPROVED_IMAGES[i]) : Object.keys(APPROVED_IMAGES).filter((i) => !APPROVED_IMAGES[i].gpu),
   };
@@ -245,6 +244,12 @@ function hostExposure({ gateway, subnet, bridge }, ifaces) {
   return null;
 }
 
+function appendCapped(buf, b, maxBytes) {
+  if (buf.length >= maxBytes) return { buf, truncated: b.length > 0 };
+  const truncated = buf.length + b.length > maxBytes;
+  return { buf: Buffer.concat([buf, b]).subarray(0, maxBytes), truncated };
+}
+
 const run = (cmd, args, { input, timeoutMs = 60000, maxBytes = 65536 } = {}) =>
   new Promise((resolve) => {
     // minimal environment: the docker CLI gets PATH/HOME/DOCKER_* only, never the worker's secrets (wallet / owner passphrase, API keys)
@@ -253,8 +258,9 @@ const run = (cmd, args, { input, timeoutMs = 60000, maxBytes = 65536 } = {}) =>
     let err = Buffer.alloc(0);
     let truncated = false;
     const add = (buf, b) => {
-      if (buf.length >= maxBytes) return (truncated = true), buf;
-      return Buffer.concat([buf, b]).subarray(0, maxBytes);
+      const next = appendCapped(buf, b, maxBytes);
+      if (next.truncated) truncated = true;
+      return next.buf;
     };
     p.stdout.on("data", (b) => (out = add(out, b)));
     p.stderr.on("data", (b) => (err = add(err, b)));
@@ -701,4 +707,4 @@ function isolationSummary(args) {
   return { user: v("--user"), capDrop: v("--cap-drop"), readOnlyRootfs: args.includes("--read-only"), noNewPrivileges: args.includes("no-new-privileges"), pidsLimit: v("--pids-limit"), memory: v("--memory"), cpus: v("--cpus"), network: v("--network"), gpus: v("--gpus") || null, privileged: args.includes("--privileged"), hostMounts: args.some((x) => x === "-v" || x === "--volume" || /type=bind/.test(x)), seccomp: "docker default profile" };
 }
 
-module.exports = { specError, DISK_MODES, APPROVED_IMAGES, imageRef, buildNetworkArgs, bridgeName, hostExposure, EGRESS_LOG_OPTS, sanitize, ownerOk, grantAutonomy, revokeAutonomy, autonomy, enableLocal, disableLocal, localHosting, buildRunArgs, buildEgressArgs, isolationSummary, DockerRuntime, MockRuntime, pickRuntime, HostingManager };
+module.exports = { specError, DISK_MODES, APPROVED_IMAGES, imageRef, buildNetworkArgs, bridgeName, hostExposure, EGRESS_LOG_OPTS, sanitize, ownerOk, grantAutonomy, revokeAutonomy, autonomy, enableLocal, disableLocal, localHosting, buildRunArgs, buildEgressArgs, isolationSummary, DockerRuntime, MockRuntime, pickRuntime, HostingManager, appendCapped };

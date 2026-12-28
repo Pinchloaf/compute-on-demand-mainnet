@@ -628,7 +628,7 @@ class Hub {
     }
     const file = path.join(this.resultsDir, job.id + ".json");
     fs.writeFileSync(file, JSON.stringify(body.result));
-    this.db.prepare("UPDATE jobs SET status='done', finished=?, result_file=? WHERE id=?").run(now(), file, job.id);
+    this.db.prepare("UPDATE jobs SET status='done', finished=?, result_file=?, error=NULL WHERE id=?").run(now(), file, job.id);
     this.db.prepare("UPDATE providers SET jobs_ok=jobs_ok+1 WHERE id=?").run(p.id);
     this.bumpRep(p.id, 0.02 * (1 - p.reputation));
     const done = this.getJob(job.id);

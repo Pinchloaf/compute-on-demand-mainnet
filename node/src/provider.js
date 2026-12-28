@@ -322,7 +322,9 @@ export class ProviderNode {
 
   announceIntervalMs() {
     const base = this.offerEverySec * 1000;
-    const maxMs = (process.env.COD_ANNOUNCE_MAX_SEC != null ? Number(process.env.COD_ANNOUNCE_MAX_SEC) : 240) * 1000;
+    const envMax = Number(process.env.COD_ANNOUNCE_MAX_SEC);
+    const maxSec = process.env.COD_ANNOUNCE_MAX_SEC != null && Number.isFinite(envMax) && envMax > 0 ? envMax : 240;
+    const maxMs = maxSec * 1000;
     const seen = (this.book && this.book.asks && this.book.asks.size) || 0;
     return Math.max(base, Math.min(maxMs, seen * 500));
   }

@@ -5,7 +5,7 @@ header { display:flex; justify-content:space-between; align-items:center; paddin
 h1 { font-size:18px; margin:0; } h1 span { color:var(--mut); font-weight:400; }
 h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--mut); margin:0 0 10px; } h2 small { text-transform:none; letter-spacing:0; font-weight:400; }
 main { padding:20px 24px; display:flex; flex-direction:column; gap:16px; }
-.pill { padding:4px 10px; border-radius:999px; background:var(--line); font-size:12px; } .pill.ok { background:#163a2b; color:var(--ok); } .pill.bad { background:#3a1616; color:var(--bad); }
+.pill { padding:4px 10px; border-radius:999px; background:var(--line); font-size:12px; } .pill.ok { background:#163a2b; color:var(--ok); } .pill.bad { background:#3a1616; color:var(--bad); } .pill.warn { background:#3a2e16; color:#e6c36a; }
 .tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:12px; }
 .tile { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; } .tile b { display:block; font-size:24px; } .tile span { color:var(--mut); font-size:12px; }
 .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap:16px; }

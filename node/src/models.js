@@ -19,11 +19,16 @@ export function slug(id) {
     .slice(0, 80);
 }
 const FAMILIES = ["qwen", "llama", "mistral", "mixtral", "gemma", "phi", "deepseek", "command-r", "yi", "falcon", "gpt-oss"];
+function familyToken(text, family) {
+  const esc = family.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // Match a family as its own token so "dolphin" is not classified as "phi".
+  return new RegExp(`(?:^|[^a-z0-9])${esc}(?:[^a-z]|$)`).test(text);
+}
 export function llmFamily(id, arch) {
   const s = String(id).toLowerCase();
   // Publisher prefixes such as mistralai/ must not hide the basename family (Mixtral).
   const base = s.split(/[\\/]/).pop() || s;
-  const hit = FAMILIES.find((f) => base.includes(f)) || FAMILIES.find((f) => s.includes(f));
+  const hit = FAMILIES.find((f) => familyToken(base, f)) || FAMILIES.find((f) => familyToken(s, f));
   if (hit) return hit;
   if (arch) return String(arch).toLowerCase().replace(/\d+$/, "") || "unknown";
   return "unknown";

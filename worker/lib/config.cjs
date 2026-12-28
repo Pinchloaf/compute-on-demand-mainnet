@@ -225,7 +225,7 @@ function checkOwnerSecret(env, secret, stored) {
 function sanitizeLimits(l = {}) {
   const d = defaultLimits();
   const types = Array.isArray(l.allowedJobTypes) ? l.allowedJobTypes.filter((t) => JOB_TYPES.includes(t)) : d.allowedJobTypes;
-  const hours = /^\d{2}:\d{2}-\d{2}:\d{2}$/.test(String(l.activeHours || "")) ? l.activeHours : d.activeHours;
+  const hours = require("./daemon-hours.cjs").validHours(l.activeHours) ? l.activeHours : d.activeHours;
   const num = (v, min, max, dv) => (Number.isFinite(Number(v)) ? Math.max(min, Math.min(max, Number(v))) : dv);
   return {
     allowedJobTypes: types,

@@ -15,7 +15,8 @@ import { verifyOfferSig } from "./sig.js";
 
 /** L-17 announce interval max(10 s, min(240 s, 0.5 s x N)); an ask is "fresh" for two intervals + 10 s (L-19, L-26). */
 export function askFreshMsFor(n) {
-  if (process.env.COD_ASK_FRESH_SEC) return Number(process.env.COD_ASK_FRESH_SEC) * 1000;
+  const env = Number(process.env.COD_ASK_FRESH_SEC);
+  if (process.env.COD_ASK_FRESH_SEC && Number.isFinite(env) && env > 0) return env * 1000;
   return 2 * Math.max(10e3, Math.min(240e3, (n || 0) * 500)) + 10e3;
 }
 export const HOUR = 3600e3;

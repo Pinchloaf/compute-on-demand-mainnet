@@ -245,12 +245,17 @@ export function mcpEntryFor(L, { nodePath = process.execPath } = {}) {
   return { command: nodePath, args: [L.easyCli, "mcp"], env: { COD_EASY_HOME: L.data } };
 }
 export function connectLmStudio(L, { file = settings(L).mcpJson || MCPJ.mcpJsonPath(), nodePath } = {}) {
-  const s = settings(L);
+  let s = settings(L);
   if (!s.mode) throw err("Finish the earlier steps first", "order");
+  if (s.mcpJson && s.mcpJson !== file) {
+    MCPJ.removeEntry({ file: s.mcpJson, prior: s.mcpPrior || null });
+    saveSettings(L, { mcpPrior: null, mcpBackup: null, mcpJson: null });
+    s = settings(L);
+  }
   const r = MCPJ.installEntry(mcpEntryFor(L, { nodePath }), { file });
   // remember what was there BEFORE the first install only (later re-runs must not overwrite it with our own entry)
   if (r.changed && !s.mcpPrior) saveSettings(L, { mcpPrior: r.prior, mcpBackup: r.backup, mcpJson: file });
-  else if (!s.mcpJson) saveSettings(L, { mcpJson: file });
+  else saveSettings(L, { mcpJson: file });
   return { ...r, next: "Restart LM Studio (or open Program > Integrations and switch compute-on-demand on), then in a new chat with a tool-capable model ask: \"Use compute-on-demand: what's my seller status and wallet balance?\"" };
 }
 export function disconnectLmStudio(L) {

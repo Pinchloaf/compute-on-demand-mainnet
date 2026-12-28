@@ -57,7 +57,7 @@ export function normalizeSpec(a = {}) {
     replicate, spread: a.spread !== false, trustedOnly: !!(a.trusted_only ?? a.trustedOnly), disputable: (a.disputable ?? null) == null ? null : a.disputable !== false, release: a.release !== false,
     requireEncryption: (a.require_encryption ?? a.requireEncryption ?? null) == null ? null : (a.require_encryption ?? a.requireEncryption) !== false, confidentialOnly: !!(a.confidential_only ?? a.confidentialOnly), private: !!a.private,
     ttlSec: a.ttl_sec ?? a.ttlSec ?? null, deadlineSec: a.deadline_sec ?? a.deadlineSec ?? null,
-    quality: { minStars: a.min_stars ?? a.minStars ?? null, strict: !!a.strict, block: [].concat(a.block || []) },
+    quality: { minStars: a.min_stars ?? a.minStars ?? null, strict: a.strict == null ? null : !!a.strict, block: [].concat(a.block || []) },
     pieces: pieces.map((p, i) => {
       if (!p || typeof p.tool !== "string" || !p.tool) throw err(`piece ${i}: tool is required`, "bad_batch");
       const rep = p.replicate != null ? num(p.replicate, replicate, 1, BATCH.maxReplicate) : replicate;
@@ -313,7 +313,7 @@ export class BatchRunner {
     const q = rec.spec.quality || {};
     const prefs = new QualityPrefs(null);
     const g = this.buyer.prefs.get();
-    prefs.set({ minStars: q.minStars ?? g.minStars, strict: q.minStars != null ? q.strict : g.strict, block: [...g.blocklist, ...(q.block || [])] });
+    prefs.set({ minStars: q.minStars ?? g.minStars, strict: q.strict ?? g.strict, block: [...g.blocklist, ...(q.block || [])] });
     return prefs;
   }
   async #runSlot(rec, p, s) {
@@ -360,7 +360,12 @@ export class BatchRunner {
     const pick = (accepts) => {
       const usable = accepts.filter((a) => !this.#excludedFor(rec, p, s).has(lc(a.wallet)));
       if (!usable.length) return null;
-      if (spec.spread) usable.sort((x, y) => x.effectiveUsd * (1 + this.spreadWeight * this.#load(rec, x.wallet)) - y.effectiveUsd * (1 + this.spreadWeight * this.#load(rec, y.wallet)));
+      if (spec.spread) {
+        usable.sort((x, y) => {
+          const tier = (a) => (a.meetsMin === false ? 0 : 1);
+          return (tier(y) - tier(x)) || (x.effectiveUsd * (1 + this.spreadWeight * this.#load(rec, x.wallet)) - y.effectiveUsd * (1 + this.spreadWeight * this.#load(rec, y.wallet)));
+        });
+      }
       const a = usable[0];
       att.wallet = a.wallet; att.peerId = a.peerId; att.state = "picked"; att.priceUsd = a.priceUsd; att.pickedAt = Date.now(); // registered synchronously: concurrent pieces see it
       att.alternatives = accepts.length;
