@@ -7,11 +7,34 @@
 //  - writeAtomic: write a temp file, fsync it, rename over the target (readers never see a half-written file)
 import fs from "node:fs";
 
+/** Write every byte of `data`, looping on short writes. Throws if writeSync returns 0. */
+export function writeFully(fd, data) {
+  const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data));
+  let offset = 0;
+  while (offset < buf.length) {
+    const n = fs.writeSync(fd, buf, offset, buf.length - offset);
+    if (!n) {
+      const err = new Error("short write: wrote 0 bytes");
+      err.code = "EIO";
+      throw err;
+    }
+    offset += n;
+  }
+}
+
 export function appendRow(file, line) {
+  const payload = line.endsWith("\n") ? line : line + "\n";
+  const before = fs.existsSync(file) ? fs.statSync(file).size : 0;
   const fd = fs.openSync(file, "a");
   try {
-    fs.writeSync(fd, line.endsWith("\n") ? line : line + "\n");
+    writeFully(fd, payload);
     fs.fsyncSync(fd);
+  } catch (e) {
+    try {
+      fs.ftruncateSync(fd, before);
+      fs.fsyncSync(fd);
+    } catch {}
+    throw e;
   } finally {
     fs.closeSync(fd);
   }
@@ -38,14 +61,19 @@ export function repairLog(file) {
 
 export function writeAtomic(file, data) {
   const tmp = `${file}.${process.pid}.tmp`;
-  const fd = fs.openSync(tmp, "w");
+  let fd;
   try {
-    fs.writeSync(fd, data);
+    fd = fs.openSync(tmp, "w");
+    writeFully(fd, data);
     fs.fsyncSync(fd);
-  } finally {
     fs.closeSync(fd);
+    fd = undefined;
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    if (fd != null) try { fs.closeSync(fd); } catch {}
+    try { fs.unlinkSync(tmp); } catch {}
+    throw e;
   }
-  fs.renameSync(tmp, file);
 }
 
 // node rowlog.mjs repair <file...>   - clean the logs a crashed run left behind

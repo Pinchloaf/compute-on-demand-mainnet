@@ -4,6 +4,7 @@ const el = (tag, text, cls) => { const e = document.createElement(tag); if (text
 const short = (s, n = 6) => (s && s.length > 2 * n + 1 ? s.slice(0, n) + "…" + s.slice(-n) : s || "–");
 const usd = (v, d = 6) => (v == null ? "–" : "$" + Number(v).toFixed(d).replace(/0+$/, "").replace(/\.$/, ".00"));
 const bytes = (b) => (b > 1e9 ? (b / 1e9).toFixed(2) + " GB" : b > 1e6 ? (b / 1e6).toFixed(2) + " MB" : b > 1e3 ? (b / 1e3).toFixed(1) + " kB" : (b || 0) + " B");
+const nLabel = (n, one, many) => `${n} ${Number(n) === 1 ? one : many}`;
 const dur = (s) => { const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60); return (d ? d + "d " : "") + (h ? h + "h " : "") + m + "m " + (s % 60) + "s"; };
 const cellText = (c) => (c instanceof Node ? c.textContent : c == null ? "–" : String(c));
 function table(id, head, rows) {
@@ -34,7 +35,7 @@ function render(s) {
   const caps = $("caps"); caps.replaceChildren();
   const max = Math.max(1, ...Object.values(s.providersByCapability));
   for (const [c, n] of Object.entries(s.providersByCapability)) { const b = el("div", null, "bar"); const i = el("i"); i.style.width = (n / max) * 160 + "px"; b.append(el("code", c.replace("/cod/", "")), i, el("span", n)); caps.append(b); }
-  dl("net", [["relay", s.relay.enabled ? `on · ${s.relay.reservations} reservations · ${s.relay.activeCircuits} active circuits (${s.relay.circuitsTotal} total)` : "off"], ["relayed traffic", `${bytes(s.relay.relayedBytes)} (${bytes(s.relay.relayBps)}/s)`], ["bandwidth", `in ${bytes(s.bandwidth.totalIn)} · out ${bytes(s.bandwidth.totalOut)}`], ["rate", `${bytes(s.bandwidth.inBps)}/s in · ${bytes(s.bandwidth.outBps)}/s out`], ["DHT routing table", s.dht.routingTableSize + " peers"], ["gas relayer", s.relayer && s.relayer.enabled ? `on · ${s.relayer.relayed} relayed · ${s.relayer.refused} refused` : "off"], ["gossip / min", Object.entries(s.gossip.byTopic).map(([t, n]) => `${t.split("/")[2]} ${n}`).join(" · ") || "0"]]);
+  dl("net", [["relay", s.relay.enabled ? `on · ${nLabel(s.relay.reservations, "reservation", "reservations")} · ${nLabel(s.relay.activeCircuits, "active circuit", "active circuits")} (${s.relay.circuitsTotal} total)` : "off"], ["relayed traffic", `${bytes(s.relay.relayedBytes)} (${bytes(s.relay.relayBps)}/s)`], ["bandwidth", `in ${bytes(s.bandwidth.totalIn)} · out ${bytes(s.bandwidth.totalOut)}`], ["rate", `${bytes(s.bandwidth.inBps)}/s in · ${bytes(s.bandwidth.outBps)}/s out`], ["DHT routing table", nLabel(s.dht.routingTableSize, "peer", "peers")], ["gas relayer", s.relayer && s.relayer.enabled ? `on · ${s.relayer.relayed} relayed · ${s.relayer.refused} refused` : "off"], ["gossip / min", Object.entries(s.gossip.byTopic).map(([t, n]) => `${t.split("/")[2]} ${n}`).join(" · ") || "0"]]);
   const q = s.ratings || {};
   dl("ratings", q.contract ? [["contract", q.contract], ["ratings (24h)", `${q.last24h} · ${q.counted24h} counted · ${q.ignored24h} not counted`], ["avg stars (24h, weighted)", q.avgStars24h != null ? q.avgStars24h + "★" : "–"], ["ratings (scanned)", q.allTime]] : [["contract", "none on this network"]]);
   const j = s.jobs;

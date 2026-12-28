@@ -107,7 +107,7 @@ export const modelKey = (tool, id) => `/cod/${modelKind(tool)}/${slug(id)}`;
 export function normalizeWant(w = {}) {
   if (!w || typeof w !== "object") return {};
   const out = {};
-  if (typeof w.model === "string" && w.model) out.model = w.model.slice(0, 200);
+  if (typeof w.model === "string" && w.model) out.model = w.model.slice(0, 300);
   if (typeof w.family === "string" && w.family) out.family = w.family.toLowerCase().slice(0, 40);
   if (typeof w.quant === "string" && w.quant) out.quant = w.quant.toUpperCase().slice(0, 20);
   for (const k of ["minParamsB", "minContext", "minResolution"]) if (Number(w[k]) > 0) out[k] = Number(w[k]);

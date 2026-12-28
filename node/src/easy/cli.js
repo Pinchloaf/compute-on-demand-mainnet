@@ -64,7 +64,7 @@ async function main() {
       return print({ mcpServers: { "compute-on-demand": SU.mcpEntryFor(L) } });
     default:
       print(
-        "usage: cli.js setup | mcp | seller | status [--json] | start | stop | pause | resume | connect | disconnect | mcp-entry"
+        "usage: cli.js setup | mcp | seller | status [--json] | start | stop | pause | resume | enable | connect | disconnect | mcp-entry"
       );
       process.exit(cmd ? 1 : 0);
   }
