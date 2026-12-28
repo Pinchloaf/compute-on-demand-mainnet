@@ -163,7 +163,7 @@ test("BUG-042-045: seller refresh serialization, stop, retry, deadline", async (
   assert.ok(successes >= 1);
 
   let clock = 0, tries = 0;
-  const w = await waitForLmStudio({ maxMs: 100, everyMs: 1000, sleep: async (ms) => { clock += ms; }, probe: async () => (++tries === 1 ? { ok: false } : probeResult("late")) });
+  const w = await waitForLmStudio({ maxMs: 100, everyMs: 1000, now: () => clock, sleep: async (ms) => { clock += ms; }, probe: async () => (++tries === 1 ? { ok: false } : probeResult("late")) });
   assert.equal(w.ok, false);
   assert.equal(w.timedOut, true);
   assert.ok(clock <= 100);
