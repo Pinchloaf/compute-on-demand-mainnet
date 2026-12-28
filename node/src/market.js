@@ -341,6 +341,13 @@ export class MarketBook {
   /** market_quote: suggested price = median fill ratio (24h) x reference; else best ask; else reference. */
   quote(tool, args, { trustedOnly = false, model = null } = {}) {
     model = model || (args && args.model) || null;
+    // run_cpu_task is a flat list price: market_quote's schema requires only `tool`, so missing CPU args
+    // are filled for pricing. Job submission still requires a real task and input.
+    if (tool === "run_cpu_task") {
+      args = { ...(args && typeof args === "object" ? args : {}) };
+      if (args.task == null || args.task === "") args.task = "sha256";
+      if (typeof args.input !== "string") args.input = "";
+    }
     const r = reference(this.pricing, tool, args);
     const st = this.stats(tool, { model })[tool];
     const ask = this.bestAskRatio(tool, { trustedOnly, model });

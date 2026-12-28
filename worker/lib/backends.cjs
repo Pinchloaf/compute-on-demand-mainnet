@@ -62,11 +62,14 @@ async function probeLmStudio(cfg, config) {
     const j = await getJson(base + "/v1/models", 5000, hdr).catch((e) => {
       throw Error(/HTTP 401|HTTP 403/.test(e.message) ? `LM Studio at ${base} requires an API key (HTTP ${e.message.match(/HTTP (\d{3})/)[1]}): set backends.lmstudio.apiKey in config.json or COD_LMSTUDIO_API_KEY` : e.message);
     });
+    // A genuine OpenAI/Ollama-compatible catalog is a 2xx JSON object with a data array. HTML, unrelated JSON,
+    // and HTTP errors must not look like an empty model list (that used to preselect Sell on first-run setup).
+    if (!j || typeof j !== "object" || !Array.isArray(j.data)) throw Error(`${base}/v1/models did not return an OpenAI-compatible model list`);
     // LR-1: llama-server (and some other servers) name a model by its file path ("/home/<user>/models/x.gguf",
     // "G:\\models\\x.gguf"). Offers and DHT keys must not carry the OS user name or disk layout, so a path id is
     // advertised by its file name and mapped back (aliases) when the backend is called.
     const aliases = {};
-    const rawIds = (j.data || []).map((m) => m && m.id).filter((id) => typeof id === "string" && id);
+    const rawIds = j.data.map((m) => m && m.id).filter((id) => typeof id === "string" && id);
     const embedBase = (id) => /embed/i.test(String(id).split(/[\\/]/).pop() || "");
     const literals = new Set(rawIds.filter((id) => !isPathId(id)));
     const models = rawIds.filter((id) => !embedBase(id)).map((id) => {
@@ -153,9 +156,9 @@ async function probeLmStudio(cfg, config) {
     const unloadedHint = /ollama/i.test(server || "")
       ? `no chat model loaded (${notLoaded.size} downloaded but not loaded; keep a model loaded with keep_alive, or set backends.lmstudio.allowJitLoad to let buyers load them)`
       : `no chat model loaded (${notLoaded.size} downloaded but not loaded; load one in LM Studio, or set backends.lmstudio.allowJitLoad to let buyers load them)`;
-    return { ok: models.length > 0, models, details, ...(Object.keys(aliases).length ? { aliases } : {}), server: server || "LLM server", loadedContext, slots, reason: models.length ? undefined : notLoaded.size && !allowJit ? unloadedHint : "no chat model loaded" };
+    return { ok: models.length > 0, compatible: true, models, details, ...(Object.keys(aliases).length ? { aliases } : {}), server: server || "LLM server", loadedContext, slots, reason: models.length ? undefined : notLoaded.size && !allowJit ? unloadedHint : "no chat model loaded" };
   } catch (e) {
-    return { ok: false, reason: e.message };
+    return { ok: false, compatible: false, reason: e.message };
   }
 }
 async function probeWhisper(cfg, config) {

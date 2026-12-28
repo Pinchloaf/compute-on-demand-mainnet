@@ -62,6 +62,10 @@ const bool = (v) => (v == null ? undefined : v === true || v === "true" || v ===
 const num = (v) => (v == null ? undefined : Number(v));
 const list = (v) => (v == null || v === true ? undefined : String(v).split(",").map((s) => s.trim()).filter(Boolean));
 const print = (o) => console.log(typeof o === "string" ? o : JSON.stringify(o, null, 2));
+function needFlagValue(v, flag) {
+  if (typeof v !== "string" || !v.trim()) throw Error(`--${flag} needs a value`);
+  return v;
+}
 
 function ask(q, { hidden = false } = {}) {
   const rl = require("node:readline").createInterface({ input: process.stdin, output: process.stdout, terminal: true });
@@ -100,18 +104,20 @@ async function main() {
   const a = parse(process.argv.slice(2));
   const cmd = a._[0];
   const env = process.env;
+  // Help must not dispatch a subcommand: `init --help` used to write config.json.
+  if (a.help || a.h || cmd === "help" || cmd == null) return print(HELP);
   switch (cmd) {
     case "init": {
       const cfg = C.read("config.json", null) || C.defaultConfig();
-      if (a.hub) {
+      if (a.hub != null) {
         // audit t346 #2: once the owner has consented, moving to another hub is an owner action (passphrase)
-        const next = C.checkHubUrl(a.hub);
+        const next = C.checkHubUrl(needFlagValue(a.hub, "hub"));
         const prev = C.read("consent.json", null);
         const same = (() => { try { return C.checkHubUrl(cfg.hubUrl) === next; } catch { return false; } })();
         if (prev && !same && !C.checkOwnerSecret(env, await ownerPass("Changing the hub needs the owner passphrase: "), prev.ownerSecretHash)) throw Error("Wrong or missing owner passphrase (COD_OWNER_PASSPHRASE); the hub was not changed");
         cfg.hubUrl = next;
       }
-      if (a.name) cfg.name = a.name;
+      if (a.name != null) cfg.name = needFlagValue(a.name, "name");
       return print({ written: C.write("config.json", cfg), config: cfg });
     }
     case "detect":
