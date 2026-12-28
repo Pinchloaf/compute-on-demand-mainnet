@@ -16,7 +16,10 @@ import { MarketBook, HOUR, BOOK_CAP, chainFillVerifier } from "./market.js";
 import { PROTO } from "./p2p.js";
 import { loadPricing } from "./shared.js";
 import { QualityBook } from "./quality.js";
+import { createRequire } from "node:module";
+import { relayHealthSnapshot } from "./relay-health.js";
 
+const RH = createRequire(import.meta.url)("../../hub/lib/relay-health.cjs");
 const STATIC = path.join(path.dirname(fileURLToPath(import.meta.url)), "dashboard");
 const RELAY_STOP = "/libp2p/circuit/relay/0.2.0/stop";
 const CAP_LABELS = ["/cod/gpu/4gb", "/cod/gpu/8gb", "/cod/gpu/12gb", "/cod/gpu/16gb", "/cod/gpu/24gb", "/cod/gpu/48gb", "/cod/gpu/80gb", "/cod/image", "/cod/llm", "/cod/audio", "/cod/cpu", "/cod/host"];
@@ -286,9 +289,27 @@ export class StarterNode {
       generatedAt: new Date(now).toISOString(),
     };
   }
+  // This node's own snapshot only. The file location never comes from the request, and another node's snapshot
+  // in a different directory is never shown here.
+  async relayHealth() {
+    const p = this.p2p;
+    const home = p && p.opts && p.opts.home;
+    let saved = null;
+    if (home) {
+      saved = RH.readRelayHealth({ COD_RELAY_HEALTH_FILE: path.join(home, "relay-health.json") });
+      if (saved.available && saved.self && saved.self.peerId && saved.self.peerId !== p.peerId) saved = null;
+      if (saved && saved.available && !saved.stale) return saved;
+    }
+    try {
+      if (!this._rhPending) this._rhPending = relayHealthSnapshot(p, { probe: false }).finally(() => { this._rhPending = null; });
+      const live = RH.shape(await this._rhPending);
+      if (live) return live;
+    } catch {}
+    return saved || { available: false, reason: "No relay health data yet.", self: null, relays: [], resilience: { level: "unknown", message: "No relay health data yet.", reachable: 0, discoveredReachable: 0, known: 0 } };
+  }
   // ------------------------------------------------------------ read-only HTTP (GET only)
   listen({ port = 8787, host = "127.0.0.1", allowHosts = [] } = {}) {
-    const files = { "/": ["index.html", "text/html; charset=utf-8"], "/app.js": ["app.js", "text/javascript; charset=utf-8"], "/style.css": ["style.css", "text/css; charset=utf-8"] };
+    const files = { "/": ["index.html", "text/html; charset=utf-8"], "/app.js": ["app.js", "text/javascript; charset=utf-8"], "/style.css": ["style.css", "text/css; charset=utf-8"], "/relay-health": ["relay-health.html", "text/html; charset=utf-8"], "/relay-health.js": ["relay-health.js", "text/javascript; charset=utf-8"] };
     this.server = http.createServer(async (req, res) => {
       const sec = { "x-content-type-options": "nosniff", "x-frame-options": "DENY", "referrer-policy": "no-referrer", "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'", "cache-control": "no-store" };
       // DNS-rebinding guard: only answer to the names we listen on.
@@ -304,6 +325,10 @@ export class StarterNode {
       try {
         if (url.pathname === "/api/state") {
           const body = JSON.stringify(await this.state(), (k, v) => (typeof v === "bigint" ? v.toString() : v));
+          return res.writeHead(200, { ...sec, "content-type": "application/json" }).end(body);
+        }
+        if (url.pathname === "/api/v1/relay-health") {
+          const body = JSON.stringify(await this.relayHealth());
           return res.writeHead(200, { ...sec, "content-type": "application/json" }).end(body);
         }
         const f = files[url.pathname];

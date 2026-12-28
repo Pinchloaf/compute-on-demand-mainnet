@@ -126,7 +126,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{text-align:left;p
 svg{width:100%;height:auto;max-height:460px}
 </style></head>
 <body>
-<header><h1>Compute on Demand <span>Relay &amp; Network Health Map</span></h1><div id="resilience" class="pill">loading...</div></header>
+<header><h1>Compute on Demand <span>Relay &amp; Network Health Map</span></h1><a id="nodeDash" style="color:#9cc4ee" hidden>Node dashboard (default port 8787)</a><div id="resilience" class="pill">loading...</div></header>
 <main>
 <section class="card"><h2>This node</h2><dl id="self"></dl></section>
 <section class="card"><h2>Network resilience</h2><dl id="res"></dl><p id="msg"></p></section>
@@ -170,6 +170,7 @@ function render(h){
  h.relays.forEach(function(r){var tr=document.createElement("tr");[r.short,r.sourceLabels.join(", "),r.health,r.latencyMs==null?"-":r.latencyMs+" ms",ago(r.lastSeen),r.reservedHere?"yes":"no",r.addrs.join(" ")].forEach(function(v,i){var td=document.createElement("td");td.textContent=v;if(i===2)td.className=r.health==="reachable"?"ok":r.health==="recently-seen"?"warn":"bad";tr.appendChild(td);});tb.appendChild(tr);});
 }
 function load(){fetch("/api/v1/relay-health",{cache:"no-store"}).then(function(r){return r.json();}).then(render).catch(function(){});}
+(function(){var a=document.getElementById("nodeDash");if(!a)return;var u=new URL(location.href);u.port="8787";u.pathname="/";u.search="";u.hash="relay-health";a.setAttribute("href",u.href);a.hidden=false;})();
 load();setInterval(load,5000);
 })();
 </script>

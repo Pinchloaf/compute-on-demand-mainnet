@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compute on Demand - Relay &amp; Network Health</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>Compute on Demand <span>Relay &amp; Network Health Map</span></h1>
+  <nav class="dash-nav" aria-label="Dashboard sections"><a href="/">Back to dashboard</a> <a class="local-peer-link" href="/" hidden>optional Hub (default port 8790)</a></nav>
+  <div id="rh-status" class="pill">loading…</div>
+</header>
+<main>
+  <section class="card wide" id="relay-health">
+    <div class="grid">
+      <div class="card"><h2>This node's relay status</h2><dl id="rh-self"></dl></div>
+      <div class="card"><h2>Network resilience</h2><dl id="rh-res"></dl><p id="rh-msg"></p></div>
+    </div>
+    <h2 class="rh-sub">Relay map <small>node colour: purple = on-chain seed, orange = fallback seed, teal = peer-exchanged; line colour: green = reachable, yellow = recently seen, red = unreachable</small></h2>
+    <svg id="rh-map" viewBox="0 0 800 440" role="img" aria-label="Relay topology"></svg>
+    <h2 class="rh-sub">Known relays and bootstrap peers</h2>
+    <div class="rh-table"><table id="rh-list"></table></div>
+  </section>
+</main>
+<footer>Read-only. Served on localhost only by default.</footer>
+<script src="/relay-health.js"></script>
+</body>
+</html>

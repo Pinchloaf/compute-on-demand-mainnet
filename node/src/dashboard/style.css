@@ -16,3 +16,8 @@ dl { display:grid; grid-template-columns:max-content 1fr; gap:4px 14px; margin:0
 @media (forced-colors: active) { .bar i { border: 1px solid CanvasText; } }
 .yes { color:var(--ok); } .no { color:var(--bad); } .mut { color:var(--mut); }
 footer { color:var(--mut); font-size:12px; padding:12px 24px 24px; }
+header { flex-wrap:wrap; gap:10px 16px; }
+.dash-nav { display:flex; flex-wrap:wrap; gap:14px; } .dash-nav a, .card a { color:var(--acc); }
+.rh-head { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:12px; } .rh-head h2 { margin:0; }
+.rh-sub { margin-top:16px; } .rh-table { overflow:auto; max-height:420px; } .rh-warn { color:#e6c36a; }
+#rh-map { display:block; width:100%; max-height:460px; }
