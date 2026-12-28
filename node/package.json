@@ -1,7 +1,7 @@
 {
   "name": "cod-node",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.2.2",
   "description": "Decentralized Compute on Demand: libp2p node (worker / buyer / bootstrap / relay), on-chain registry + escrow client",
   "type": "module",
   "engines": {

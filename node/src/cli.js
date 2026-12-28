@@ -21,6 +21,9 @@ const HELP = `cod-node <command>
   starter [--port 8787] [--host 127.0.0.1] [--no-relay] [--relayer]
                                     starter node: bootstrap + circuit relay + read-only dashboard
                                     (peers/agents, providers, relay, DHT, gossip, market, jobs, tips)
+                                    --no-relay turns off explicit relay mode (this starter does not run the
+                                    always-on circuit relay). COD_AUTO_RELAY=0 separately disables automatic
+                                    relay promotion (a node that is confirmed public becoming a relay).
   start-earning [--stake USD] [--markdown 0.95]
                                     one step: wallet + hardware + market asks + on-chain registration
                                     (relayed if no ETH) + p2p; then keeps serving jobs

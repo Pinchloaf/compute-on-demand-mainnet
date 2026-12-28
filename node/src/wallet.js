@@ -403,6 +403,25 @@ export class AgentWallet {
     fs.chmodSync(file, 0o600);
     return { address: s.address, file, warning: "The private key was written to this owner-only file (it is not shown here). Move it offline and delete the file; anyone with it controls the funds.", ...(lock.warning ? { permissionWarning: lock.warning } : {}) };
   }
+  /**
+   * Issue #8 (AlexBotlord): `cod-worker consent` saves the owner's spendCaps (default $2/day, $0.05/job) in consent.json,
+   * but the wallet enforced and wallet_balance showed its own DEFAULT_CAPS ($5/day, $1/job). The effective caps are the
+   * tighter of the two; allowAgentSpend=false in the consent means the agent may not spend. No consent file: wallet caps.
+   */
+  consentSpendCaps() {
+    let c;
+    // a damaged consent.json is an error in config.cjs: fail closed (no agent spending) rather than fall back to the looser wallet defaults
+    try { c = C.read("consent.json", null, this.env); } catch { return { allowAgentSpend: false, dailySpendCapUsd: 0, maxJobUsd: 0 }; }
+    if (!c || typeof c !== "object" || !c.spendCaps || typeof c.spendCaps !== "object") return null;
+    return C.sanitizeSpend(c.spendCaps);
+  }
+  effectiveCaps(p = this.policy()) {
+    const w = p.caps;
+    const c = this.consentSpendCaps();
+    if (!c) return { ...w };
+    if (c.allowAgentSpend === false) return { ...w, dailySpendCapUsd: 0, maxJobUsd: 0 };
+    return { ...w, dailySpendCapUsd: Math.min(w.dailySpendCapUsd, c.dailySpendCapUsd), maxJobUsd: Math.min(w.maxJobUsd, c.maxJobUsd) };
+  }
   setCaps(caps, ownerPassphrase) {
     const p = this.policy();
     const next = { ...p.caps };
@@ -435,9 +454,10 @@ export class AgentWallet {
     if (!finiteNonNeg(amountUsd)) throw err(`Invalid spend amount ${String(amountUsd)}`, "bad_amount");
     const { settled, reserved } = this.spentToday(p);
     const spent = settled + reserved;
-    if (amountUsd > p.caps.maxJobUsd) throw err(`Over the owner's per-job cap ($${amountUsd} > $${p.caps.maxJobUsd})`, "spend_cap");
-    if (spent + amountUsd > p.caps.dailySpendCapUsd + 1e-9) throw err(`Over the owner's daily spend cap ($${(spent + amountUsd).toFixed(6)} > $${p.caps.dailySpendCapUsd})`, "spend_cap");
-    return { spentTodayUsd: spent, capUsd: p.caps.dailySpendCapUsd };
+    const caps = this.effectiveCaps(p);
+    if (amountUsd > caps.maxJobUsd) throw err(`Over the owner's per-job cap ($${amountUsd} > $${caps.maxJobUsd})`, "spend_cap");
+    if (spent + amountUsd > caps.dailySpendCapUsd + 1e-9) throw err(`Over the owner's daily spend cap ($${(spent + amountUsd).toFixed(6)} > $${caps.dailySpendCapUsd})`, "spend_cap");
+    return { spentTodayUsd: spent, capUsd: caps.dailySpendCapUsd };
   }
   spentRecord(p, patch = {}) {
     const same = p.spent.day === today();
@@ -481,7 +501,8 @@ export class AgentWallet {
     if (amountUsd === 0) return () => {};
     this.mutatePolicy((p) => {
       const { settled, reserved } = this.spentToday(p);
-      if (!ownerApproved && settled + reserved + amountUsd > p.caps.dailySpendCapUsd + 1e-9) throw err(`A $${amountUsd} stake deposit is over the owner's daily spend cap ($${(settled + reserved + amountUsd).toFixed(6)} > $${p.caps.dailySpendCapUsd})`, "spend_cap");
+      const dailyCap = this.effectiveCaps(p).dailySpendCapUsd;
+      if (!ownerApproved && settled + reserved + amountUsd > dailyCap + 1e-9) throw err(`A $${amountUsd} stake deposit is over the owner's daily spend cap ($${(settled + reserved + amountUsd).toFixed(6)} > $${dailyCap})`, "spend_cap");
       const sp = this.spentRecord(p);
       return { ...p, spent: { ...sp, usd: Math.round((sp.usd + amountUsd) * 1e6) / 1e6 } };
     });
@@ -538,7 +559,7 @@ export class AgentWallet {
     const { usdc } = contracts(cfg, chain);
     const [b, e, al] = await Promise.all([usdc.balanceOf(a), chain.getBalance(a), usdc.allowance(a, cfg.escrow)]);
     const p = this.policy();
-    return { address: a, usdc: usd(b), eth: Number(ethers.formatEther(e)), escrowAllowanceUsdc: usd(al), caps: p.caps, spentTodayUsd: p.spent.day === today() ? p.spent.usd : 0, payoutAddress: p.payoutAddress, warning: WALLET_HEADROOM_WARNING, ...(this.permissionWarning ? { permissionWarning: this.permissionWarning } : {}) };
+    return { address: a, usdc: usd(b), eth: Number(ethers.formatEther(e)), escrowAllowanceUsdc: usd(al), caps: this.effectiveCaps(p), walletCaps: p.caps, consentSpendCaps: this.consentSpendCaps(), spentTodayUsd: p.spent.day === today() ? p.spent.usd : 0, payoutAddress: p.payoutAddress, warning: WALLET_HEADROOM_WARNING, ...(this.permissionWarning ? { permissionWarning: this.permissionWarning } : {}) };
   }
   /** Withdraw USDC to the owner's payout address only. */
   async withdraw(chain, cfg, amountUsd) {

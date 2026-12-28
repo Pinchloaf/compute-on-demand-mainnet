@@ -44,6 +44,17 @@ node scripts/build-release.mjs --mainnet   # -> release/compute-on-demand-0.2.0-
 
 **Funding (real money).** Send USDC on Base to the buyer wallet address shown by `wallet_balance`, plus a little Base ETH in each wallet for gas. Keep more than you plan to spend, and only hold what you can afford to lose. Mainnet has no faucet.
 
+**Manual CLI on Base mainnet.** The commands under [Run it](#run-it) need the mainnet opt-in and the mainnet chain file, which the installer sets for you but a manual run does not:
+
+```bash
+export COD_CHAIN_FILE=networks/base/chain.json
+export COD_ALLOW_MAINNET=8453          # required: without it every command stops with "Refusing chain 8453"
+node worker/cli.cjs consent --approve --owner-name "PC owner" --i-am-the-pc-owner   # PC owner, once
+node node/src/cli.js start-earning     # creates the provider wallet, then registers it on-chain
+```
+
+On Windows PowerShell use `$env:COD_CHAIN_FILE="networks/base/chain.json"` and `$env:COD_ALLOW_MAINNET="8453"` instead of `export`. **Gas for a new provider:** Base mainnet has no gas relayer running and no faucet, so a freshly created provider wallet cannot register gaslessly. Before `start-earning` can finish registration, send a small amount of **Base ETH** (about 0.0001 ETH is plenty) to the wallet address that `start-earning` / `wallet_address` prints. The minimum stake is 0 USDC, but registration still costs gas. If the wallet has no ETH, the error names the wallet address and says to send Base ETH (or set `COD_RELAYER`).
+
 ## Install in LM Studio (npm / MCP registries)
 
 The MCP server can also be packaged for npm as `compute-on-demand`, so LM Studio can start it with `npx -y compute-on-demand mcp` (the `mcp` subcommand of `node/src/easy/cli.js`: buyer tools plus this PC's seller controls). It is published on [npm as `compute-on-demand`](https://www.npmjs.com/package/compute-on-demand), in the [Official MCP Registry as `io.github.Pinchloaf/compute-on-demand`](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.Pinchloaf/compute-on-demand) and on [Glama](https://glama.ai/mcp/servers/Pinchloaf/compute-on-demand-mainnet), and the project website is [https://pinchloaf.github.io/compute-on-demand-mainnet/](https://pinchloaf.github.io/compute-on-demand-mainnet/). The one-click link below installs it from npm. The Windows installer above also works.

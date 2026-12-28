@@ -249,7 +249,14 @@ export class GasRouter {
       list = [...this.dhtRelayers.list];
       for (let i = list.length - 1; i > 0; i--) { const k = Math.floor(Math.random() * (i + 1)); [list[i], list[k]] = [list[k], list[i]]; }
     }
-    if (!list.length) throw Object.assign(new Error("wallet has no ETH for gas and no relayer was found (set COD_RELAYER or fund the wallet with testnet ETH)"), { code: "no_gas" });
+    if (!list.length) {
+      // Issue #8 (AlexBotlord): the message said "testnet ETH" even on Base mainnet and never named the wallet.
+      const addr = this.signer && this.signer.address ? ` ${this.signer.address}` : "";
+      const msg = Number(this.cfg && this.cfg.chainId) === 8453
+        ? `wallet${addr} has no ETH for gas and no gas relayer was found. On Base mainnet (chain 8453) there is no faucet: send a small amount of Base ETH for gas to${addr || " this wallet"} (about 0.0001 ETH is plenty for registration), or set COD_RELAYER to a gas relayer`
+        : `wallet${addr} has no ETH for gas and no relayer was found (set COD_RELAYER or fund the wallet${addr} with testnet ETH)`;
+      throw Object.assign(new Error(msg), { code: "no_gas" });
+    }
     const now = Date.now();
     const ok = list.filter((r) => !((this.badRelayers.get(r.peerId) || 0) > now));
     return ok.length ? ok : list; // all recently failed: try them again rather than nothing

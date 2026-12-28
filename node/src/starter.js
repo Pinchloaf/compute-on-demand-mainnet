@@ -131,7 +131,12 @@ export class StarterNode {
     const head = await this.chain.getBlockNumber();
     const latency = Date.now() - t0;
     const e = this.c.escrow;
-    if (this.fromBlock == null) this.fromBlock = Math.max(this.cfg?.deployBlock || 0, head - 50000);
+    // Issue #8 (AlexBotlord): "allTime" started at head - 50000 (~28 h on Base), so older jobs were never counted.
+    // Start at the deployment block; the scan runs in the background and jobs.history says whether it has finished.
+    if (this.fromBlock == null) {
+      this.fromBlock = this.cfg?.deployBlock != null ? Number(this.cfg.deployBlock) : Math.max(0, head - 50000);
+      this.scanFromBlock = this.fromBlock;
+    }
     const blockTs = new Map();
     const ts = async (bn) => {
       if (!blockTs.has(bn)) blockTs.set(bn, Number(BigInt((await this.chain.send("eth_getBlockByNumber", [ethers.toQuantity(bn), false])).timestamp)));
@@ -156,6 +161,8 @@ export class StarterNode {
       }
     }
     this.fromBlock = head + 1;
+    this.historyComplete = true;
+    this.scannedThrough = head;
     const tipTo = await e.tipRecipient();
     const [tipsPaid, tipBal, tipBps, tipRecipient, providers, now, arbiter] = await Promise.all([e.tipsPaid(), this.c.usdc.balanceOf(tipTo), e.tipBps(), tipTo, this.c.registry.providerCount(), chainNow(this.chain), e.arbiter()]);
     this.chainStatus = { configured: true, ok: true, chainId: this.cfg.chainId, network: this.cfg.chainId === 31337 ? "anvil (local)" : this.cfg.chainId === 84532 ? "Base Sepolia (testnet)" : String(this.cfg.chainId), rpc: String(this.cfg.rpcUrl || "(in-process)").replace(/\/\/[^@/]*@/, "//***@"), block: head, latencyMs: latency, chainTime: now, escrow: this.cfg.escrow, registeredProviders: Number(providers), tipsPaidUsd: usd(tipsPaid), tipWalletBalanceUsd: usd(tipBal), tipBps: Number(tipBps), tipRecipient, arbiter: arbiter === ethers.ZeroAddress ? "none (automatic verifiers)" : arbiter, checkedAt: Date.now() };
@@ -208,12 +215,12 @@ export class StarterNode {
       providersByCapability: byCap,
       providersOnline: fresh.length,
       modelsOnline: [...models.values()],
-      relay: { enabled: !!relaySvc, reservations: relaySvc ? relaySvc.reservations.size : 0, activeCircuits: stop ? Math.max(0, stop.open) : 0, circuitsTotal: stop ? stop.streams : 0, relayedBytes: this.bw.relay.in + this.bw.relay.out, relayBps: this.bw.rate.relayBps },
+      relay: { enabled: relaySvc?.enabled ?? !!relaySvc, reservations: relaySvc ? relaySvc.reservations.size : 0, activeCircuits: stop ? Math.max(0, stop.open) : 0, circuitsTotal: stop ? stop.streams : 0, relayedBytes: this.bw.relay.in + this.bw.relay.out, relayBps: this.bw.rate.relayBps },
       bandwidth: { totalIn: this.bw.total.in, totalOut: this.bw.total.out, inBps: this.bw.rate.inBps, outBps: this.bw.rate.outBps },
       dht: { routingTableSize: node.services.dht?.routingTable?.size ?? 0 },
       gossip: { perMinute: gossip1m.length, byTopic },
       market: { stats: this.book.stats(), openBids: this.book.openBids().slice(-25).reverse().map((b) => ({ bidId: b.bidId, tool: b.tool, maxPriceUsd: b.maxPriceUsd, refUsd: b.refUsd, trustedOnly: !!b.trustedOnly, expiresInSec: Math.round((b.expiresAt - now) / 1000) })) },
-      jobs: { lastHour: win(3600), lastDay: win(86400), allTime: win(Infinity) },
+      jobs: { lastHour: win(3600), lastDay: win(86400), allTime: win(Infinity), history: this.c ? { fromBlock: this.scanFromBlock ?? null, scannedThrough: this.scannedThrough ?? null, complete: this.historyComplete === true, note: this.historyComplete === true ? "allTime counts escrow events since fromBlock (the deployment block)" : "history scan still running (or failed): allTime may be incomplete, check again shortly" } : { complete: false, note: "no chain configured" } },
       ratings: (() => {
         const r = this.ratings.filter((x) => ct - x.t <= 86400);
         const c = r.filter((x) => x.counted);

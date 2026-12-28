@@ -3,7 +3,7 @@
   "name": "io.github.Pinchloaf/compute-on-demand",
   "title": "Compute on Demand",
   "description": "Buy and sell GPU/CPU compute from LM Studio over a peer-to-peer network, paid in USDC.",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "repository": {
     "url": "https://github.com/Pinchloaf/compute-on-demand-mainnet",
     "source": "github"
@@ -13,7 +13,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "compute-on-demand",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
