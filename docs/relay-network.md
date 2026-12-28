@@ -45,3 +45,14 @@ Starters (`cod-node starter`) and `cod-node bootstrap --relay` stay explicit rel
   * a public buyer gets a direct connection through DCUtR;
   * a restarted buyer rejoins from its peer store while the only bootstrap node is down.
   It needs `unshare`/`nsenter` and iptables (`COD_NETSIM_IPTABLES=<path>`), and is skipped otherwise.
+
+## Auto-relay hardening and self-sustaining bootstrap (testnet-auto-relay)
+
+* **Opt out:** `--no-auto-relay` (any `cod-node` command), `COD_AUTO_RELAY=0`, or `"autoRelay": false` in `node.json`. An opted-out public host never turns on the circuit-relay v2 server.
+* **Per-peer hop rate limit** on automatic relays: 30 hop requests (RESERVE / CONNECT) burst, then 30 per minute per peer (`COD_RELAY_PEER_HOP_BURST`, `COD_RELAY_PEER_HOPS_PER_MIN`; 0 disables). The existing caps stay: 32 reservations, 32 inbound hop streams, 64 relayed connections, 1024 MiB / 60 min per relayed connection.
+* A host that stops being publicly reachable has relay mode withdrawn again, so NAT'd hosts do not advertise relay service.
+* **Join order without the hardcoded bootstrap:** persisted peer store, then the local verified seed cache (`seeds.json`, pruned after 3 failed join dials, atomic 0600 writes), then the shipped bootstrap list **in parallel with** on-chain ProviderRegistry seeds (`meta` `seed=<multiaddr>`, peer id must match the registered one) and the signed mirror list, then public libp2p bootstrap as last resort.
+* **Discovered address checks:** public addresses only outside LAN networks (loopback, link-local, RFC 1918, CGNAT / Tailscale 100.64/10 rejected); DNS names are resolved and every answer must be public; `/dnsaddr` is refused from discovered sources; the answering peer must match the `/p2p/<id>` in the address; discovered dials run at most 4 at a time (`COD_SEED_DIAL_CONCURRENCY`, max 8). On LAN-only networks (`lan: true`) on-chain LAN / loopback seeds are allowed.
+* **Hub dashboard:** each node writes `COD_NODE_HOME/relay-health.json` every 30 s (`COD_RELAY_HEALTH=0` disables). The local hub serves `GET /api/v1/relay-health` (bounded, sanitized) and the **Relay & Network Health Map** page at `GET /relay-health` (inline SVG, no external resources).
+
+Contract note: ProviderRegistry has no multiaddr field. It stores `peerId` and free-form `meta` (<= 256 bytes), so discovery uses the existing `seed=` token in `meta`. No contract change.

@@ -9,6 +9,7 @@ const LoadEnv = require("./lib/load-env.cjs");
 const { Hub } = require("./lib/market.cjs");
 const Mcp = require("./lib/mcp.cjs");
 const B = require("./lib/billing.cjs");
+const RelayHealth = require("./lib/relay-health.cjs");
 
 // Sec-2 #6: a body over the limit is refused from its Content-Length before anything is read, or as soon as the stream
 // passes the limit; the rest is drained without buffering (and the socket closed after a short grace period).
@@ -129,6 +130,13 @@ function createServer({ hub, env = process.env } = {}) {
     let m;
     try {
       if (p === "/health") return send(200, { ok: true, service: "compute-on-demand-hub", online: hub.onlineProviders().length });
+      // Relay & Network Health Map (local dashboard): reads the snapshot the local node writes; GET only, no secrets
+      if (p === "/api/v1/relay-health" && (req.method === "GET" || req.method === "HEAD")) return send(200, RelayHealth.readRelayHealth(env));
+      if (p === "/relay-health" && (req.method === "GET" || req.method === "HEAD")) {
+        if (res.headersSent) return;
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "x-frame-options": "DENY", "referrer-policy": "no-referrer", "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; frame-ancestors 'none'" });
+        return res.end(req.method === "HEAD" ? "" : RelayHealth.PAGE);
+      }
       if (p === "/mcp") {
         const anon = !keyed();
         if (anon && req.method === "POST" && limited("mcp", ip)) return tooMany("mcp");
