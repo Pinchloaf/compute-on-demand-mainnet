@@ -41,7 +41,9 @@ export function paramsB(id) {
   // chenyiheng162-byte (BUG-008): Ollama ids separate the tag with ':' (qwen2.5:0.5b), and a '.' between two digits is a
   // version separator (qwen2.5), not a size prefix. So ':' is a prefix, and '.' only counts when no digit precedes it.
   const m = s.match(/(?:^|[-_ :]|(?<!\d)\.)(\d+(?:\.\d+)?)b(?:\b|[-_:])/);
-  return m ? Number(m[1]) : null;
+  if (m) return Number(m[1]);
+  const mega = s.match(/(?:^|[-_ :]|(?<!\d)\.)(\d+(?:\.\d+)?)m(?:\b|[-_:])/);
+  return mega ? Number(mega[1]) / 1000 : null;
 }
 /** Ollama details.parameter_size ("0.5B", "1.7B", "8B", "360M") -> billions of parameters, or null. */
 export function paramsFromSize(ps) {
@@ -88,7 +90,7 @@ export function modelCatalog(backends = {}, config = {}, perf = {}) {
   if (cf.ok && (cf.features || []).includes("txt2img")) {
     for (const id of only("comfyui", cf.models || [])) {
       const family = imageFamily(id);
-      out.image.push({ id, family, maxResolution: MAX_RES[family], loras: (cf.loras || []).slice(0, 20) });
+      out.image.push({ id, family, maxResolution: MAX_RES[family], loras: (cf.loras || []).slice(0, 50) });
     }
   }
   const wh = backends.whisper || {};
@@ -107,7 +109,7 @@ export const modelKey = (tool, id) => `/cod/${modelKind(tool)}/${slug(id)}`;
 export function normalizeWant(w = {}) {
   if (!w || typeof w !== "object") return {};
   const out = {};
-  if (typeof w.model === "string" && w.model) out.model = w.model.slice(0, 200);
+  if (typeof w.model === "string" && w.model) out.model = w.model.slice(0, 300);
   if (typeof w.family === "string" && w.family) out.family = w.family.toLowerCase().slice(0, 40);
   if (typeof w.quant === "string" && w.quant) out.quant = w.quant.toUpperCase().slice(0, 20);
   for (const k of ["minParamsB", "minContext", "minResolution"]) if (Number(w[k]) > 0) out[k] = Number(w[k]);
@@ -147,6 +149,12 @@ export function pickModel(catalog, tool, args = {}, want = {}, defaults = {}) {
   }
   const ok = list.filter((m) => !unmet(m, w));
   if (!ok.length) return null;
+  // An explicit args.model / want.model is a literal request: keep that id even when a configured
+  // default slug-matches a different filename (lab/whisper-base vs lab-whisper-base).
+  if (w.model) {
+    const exact = ok.find((m) => m.id === w.model);
+    if (exact) return exact;
+  }
   const def = defaults[kind] && ok.find((m) => m.id === defaults[kind]);
   return def || ok[0];
 }

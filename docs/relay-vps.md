@@ -4,7 +4,7 @@
 
 A permanent, public circuit-relay v2 + bootstrap node (the `cod-node starter`). Any NATed provider or buyer behind a home router reserves a slot on it and is reachable through it. It holds no keys and no funds; the chain config is read-only.
 
-Needs: one small VM with a public IPv4 (1 vCPU / 1 GB is plenty), Ubuntu 22.04/24.04, inbound **22, 80, 443, 4001/tcp**. Outbound bandwidth is the cost driver: relayed jobs flow through it (limit per relayed connection: `COD_RELAY_DATA_MB` = 2048 MB and `COD_RELAY_MINUTES` = 180 in the installed unit).
+Needs: one small VM with a public IPv4 (1 vCPU / 1 GB is plenty), Ubuntu 22.04/24.04, inbound **22, 80, 443, 4001/tcp**. Outbound bandwidth is the cost driver: relayed jobs flow through it (limit per relayed connection: `COD_RELAY_DATA_MB` = 1024 MB and `COD_RELAY_MINUTES` = 180 in the installed unit).
 
 ## Option 1: Hetzner Cloud (account already registered with the bot email; billing/ID verification still pending)
 1. Hetzner Cloud console -> new project -> Add server: **CX22** (about EUR 4/month), Ubuntu 24.04, location of choice, add your SSH key, paste `deploy/relay/cloud-init.yaml` into *User data*. (Hetzner's default firewall is open; if you attach one, allow 22, 80, 443, 4001/tcp.)

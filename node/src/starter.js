@@ -218,16 +218,33 @@ export class StarterNode {
     const mstats = {};
     for (const t of Object.values(TOOL_OF)) mstats[t] = this.book.stats(t)[t].byModel || {};
     const models = new Map();
+    const groupPeers = new Map();
     for (const o of fresh) for (const kind of ["llm", "image", "audio"]) for (const m of (o.models && o.models[kind]) || []) {
       // BUG-019: keep LLM variants distinct (same id, different quant/context/params) so the dashboard
       // never combines one variant's metadata with another variant's speed, and refresh order cannot flip the row.
-      const variant = kind === "llm" ? [m.quant ?? "", m.contextLength ?? "", m.paramsB ?? ""].join("|") : "";
+      // Image rows also stay distinct per sorted LoRA set, and each peer is counted once per group.
+      const loras = kind === "image" ? [...(m.loras || [])].map(String).sort() : m.loras;
+      const variant = kind === "llm" ? [m.quant ?? "", m.contextLength ?? "", m.paramsB ?? ""].join("|") : kind === "image" ? (loras || []).join("|") : "";
       const k = kind + ":" + m.id + (variant ? ":" + variant : "");
-      const cur = models.get(k) || { kind, ...m, providers: 0 };
-      cur.providers += 1;
+      const cur = models.get(k) || { kind, ...m, ...(kind === "image" ? { loras } : {}), providers: 0 };
+      const peers = groupPeers.get(k) || new Set();
+      if (!peers.has(o.peerId)) {
+        peers.add(o.peerId);
+        cur.providers += 1;
+      }
+      groupPeers.set(k, peers);
       if (m.tokensPerSec && !(cur.tokensPerSec >= m.tokensPerSec)) cur.tokensPerSec = m.tokensPerSec;
       const ms = mstats[TOOL_OF[kind]][m.id] || {};
-      Object.assign(cur, { bestAskRatio: ms.bestAskRatio ?? null, medianFillRatio: ms.medianFillRatio ?? null, fills24h: ms.fills24h || 0 });
+      // Asks are per live peer in this variant; fill history has no variant key, so median/fills stay ID-wide.
+      let bestAskRatio = null;
+      const tool = TOOL_OF[kind];
+      for (const pid of peers) {
+        const ask = this.book.asks.get(pid);
+        if (!ask || ask.ratios[tool] == null) continue;
+        const ratio = ask.ratios[`${tool}@${m.id}`] ?? ask.ratios[tool];
+        if (bestAskRatio == null || ratio < bestAskRatio) bestAskRatio = ratio;
+      }
+      Object.assign(cur, { bestAskRatio, medianFillRatio: ms.medianFillRatio ?? null, fills24h: ms.fills24h || 0 });
       models.set(k, cur);
     }
     const relaySvc = node.services.relay;

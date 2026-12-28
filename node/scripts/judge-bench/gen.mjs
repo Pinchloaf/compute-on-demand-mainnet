@@ -11,6 +11,8 @@ const url = arg("url", "http://127.0.0.1:18431"), label = arg("label", "run"), o
 const limit = Number(arg("limit", 200)), maxTokens = Number(arg("max-tokens", 128)), seed = Number(arg("seed", 42));
 async function main() {
   if (!Number.isInteger(limit) || limit < 0) { console.error("invalid --limit: expected a non-negative integer"); process.exit(1); }
+  if (!Number.isInteger(maxTokens) || maxTokens < 1) { console.error("invalid --max-tokens: expected a positive integer"); process.exit(1); }
+  if (!Number.isInteger(seed)) { console.error("invalid --seed: expected an integer"); process.exit(1); }
   fs.mkdirSync(path.dirname(out), { recursive: true });
   const done = new Set();
   if (fs.existsSync(out)) {

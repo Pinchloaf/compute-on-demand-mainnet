@@ -35,7 +35,7 @@ Source code for all 12 is verified on [Sourcify](https://sourcify.dev/) (exact m
 ```bash
 git clone https://github.com/Pinchloaf/compute-on-demand-mainnet.git
 cd compute-on-demand-mainnet/node && npm ci && cd ..
-node scripts/build-release.mjs --mainnet   # -> release/compute-on-demand-0.2.0-win-x64-mainnet.zip (+ .sha256)
+node scripts/build-release.mjs --mainnet   # -> release/compute-on-demand-0.2.3-win-x64-mainnet.zip (+ .sha256)
 ```
 
 **Install.** Extract the whole zip and double-click `Install-ComputeOnDemand.cmd`. A one-screen setup page opens in the browser: it finds LM Studio, picks Buy and Sell if LM Studio is running (otherwise Buy only), shows the defaults, and you only enter your withdraw address and click Confirm (other options are under "Customize / Advanced"; the owner passphrase is optional and is created on the local approval page at the first later owner change). An AI chat with the compute-on-demand MCP server can also start setup with `setup_begin`, which opens that same local page; the withdraw address is only ever entered there. Then restart LM Studio and switch on the `compute-on-demand` tools in a chat. The full user steps are in [installer/README-INSTALL.txt](installer/README-INSTALL.txt) (also at the top of the zip); how it works is in [docs/easy-install.md](docs/easy-install.md). LM Studio's `mcp.json` is updated by Confirm, so it does not need editing by hand.
@@ -210,7 +210,7 @@ Unchanged from hub mode and enforced locally by the worker: owner consent and li
 
 ```bash
 curl -L https://foundry.paradigm.xyz | bash && foundryup   # forge + anvil
-(cd contracts && forge build && forge test)                # 18 contract tests
+(cd contracts && forge build && forge test)                # 149 contract tests
 (cd node && npm install && npm test)                       # e2e demo + MCP test + unit tests
 npm run demo:p2p                                           # the decentralized demo (≈60 s)
 ```

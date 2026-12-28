@@ -355,7 +355,7 @@ export class MarketBook {
     // (at most +25% over the suggestion).
     const depth = this.asksFor(tool, { trustedOnly, model }).map((a) => a.ratio).sort((a, b) => a - b);
     const bidRatio = depth.length > 1 ? Math.min(Math.max(depth[Math.min(2, depth.length - 1)], ratio), ratio * 1.25) : ratio;
-    return { tool, model: model || undefined, unit: r.unit, referenceUsd: r.refUsd, suggestedUsd, bidUsd: Math.max(suggestedUsd, ceil6(r.refUsd * bidRatio)), basis, bestAskUsd: ask != null ? ceil6(r.refUsd * ask) : null, medianFillRatio: st.medianFillRatio, fills24h: st.fills24h, openBids: st.openBids, providersAsking: st.providersAsking, note: "Bid at least the suggested price; bids below every provider's ask are not accepted and expire (nothing is locked). The 2% tip is deducted from the provider payout in-contract." };
+    return { tool, model: model || undefined, unit: r.unit, referenceUsd: r.refUsd, suggestedUsd, bidUsd: Math.max(suggestedUsd, ceil6(r.refUsd * bidRatio)), basis, bestAskUsd: ask != null ? ceil6(r.refUsd * ask) : null, medianFillRatio: st.medianFillRatio, fills24h: st.fills24h, openBids: st.openBids, providersAsking: depth.length, note: "Bid at least the suggested price; bids below every provider's ask are not accepted and expire (nothing is locked). The 2% tip is deducted from the provider payout in-contract." };
   }
 }
 

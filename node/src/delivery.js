@@ -43,7 +43,7 @@ export async function pullChunks(getChunk, total, { maxFailures = 12, backoffMs 
       onProgress?.(offset, total);
     } catch (e) {
       if (e && e.remote && e.code !== "not_ready") throw e; // the provider refused: retrying won't help
-      if (++fails > maxFailures) throw e;
+      if (++fails >= maxFailures) throw e;
       await sleep(Math.min(backoffMs * fails, 10000));
     }
   }
