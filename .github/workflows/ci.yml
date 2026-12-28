@@ -35,8 +35,17 @@ jobs:
       # anvil is killed, and a leftover JsonRpcProvider retries forever so the job never exits.
       - run: forge build
         working-directory: contracts
-      - name: pinned sandbox toolchain (hunter / reviewer tests)
+      - name: pinned sandbox toolchain and unprivileged user namespaces
         run: |
+          # Ubuntu 24.04 AppArmor lets bwrap create a user namespace but withholds CAP_NET_ADMIN
+          # inside it, so --unshare-net dies configuring loopback: "Failed RTM_NEWADDR".
+          # Lift that restriction on the ephemeral GitHub-hosted runner; the sandbox assertions stay intact.
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          if [ -e /proc/sys/kernel/unprivileged_userns_clone ]; then
+            sudo sysctl -w kernel.unprivileged_userns_clone=1
+          fi
           sudo apt-get update -qq
           sudo apt-get install -y -qq bubblewrap
           mkdir -p "$HOME/.solc-select/artifacts/solc-0.8.28"
@@ -44,6 +53,7 @@ jobs:
           test -n "$solc_src"
           cp "$solc_src" "$HOME/.solc-select/artifacts/solc-0.8.28/solc-0.8.28"
           chmod +x "$HOME/.solc-select/artifacts/solc-0.8.28/solc-0.8.28"
+          bwrap --unshare-all --die-with-parent --ro-bind /usr /usr $(for d in /lib /lib64 /bin; do [ -e "$d" ] || continue; if [ -L "$d" ]; then printf -- '--symlink %s %s ' "$(readlink "$d")" "$d"; else printf -- '--ro-bind %s %s ' "$d" "$d"; fi; done) --proc /proc --dev /dev -- /usr/bin/true
       - run: npm test
         working-directory: node
   supply-chain:

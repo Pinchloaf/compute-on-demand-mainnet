@@ -164,8 +164,14 @@ test("on-chain: paid buyer rates once (direct and gasless via relayer); unpaid /
     const j4 = await paidJob(gaslessW, good, 900_000n);
     await j4.release();
     const bal = await chain.getBalance(gaslessW.address);
-    const fee = ethers.parseUnits("2", "gwei") * 21000n;
-    await (await gaslessW.sendTransaction({ to: dep.address, value: bal - fee * 2n, gasPrice: ethers.parseUnits("2", "gwei"), gasLimit: 21000n })).wait();
+    // Drain below this router's live minEth. Leave only the drain tx's gas so the leftover is a few wei,
+    // which stays under both the old 0.00005 floor and the current Base L2 default (0.000005).
+    if (bal >= gl.gas.minEth) {
+      const fee = await chain.getFeeData();
+      const gasPrice = fee.gasPrice ?? fee.maxFeePerGas ?? ethers.parseUnits("2", "gwei");
+      const gasCost = gasPrice * 21000n;
+      await (await gaslessW.sendTransaction({ to: dep.address, value: bal - gasCost, gasLimit: 21000n, gasPrice })).wait();
+    }
     assert.ok(await gl.gas.gasless(), "wallet below the gas floor");
     const r4 = await gl.rateJob(j4.id, 4);
     assert.ok(r4.relayed && r4.weightUsd === 0.3, JSON.stringify(r4));
