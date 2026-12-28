@@ -103,5 +103,8 @@
   "sentinel": "0x1a591198eCe451Dfaf23CF775AE45d60dA1862AE",
   "crossCheckRpc": "https://mainnet.base.org",
   "confirmations": 2,
+  "bootstrap": [
+    "/dns4/ark-workstation.tail635da0.ts.net/tcp/8443/wss/p2p/12D3KooWM2dGCJi6s7XqL1fkHi3hynprp92EpqYwQH7oC7auZ6XP"
+  ],
   "ownerNote": "Core contracts are owned by ParamRegistry (governance). The deployer kept no admin role; guardian (veto-only, expires after 12 months) and launch-guard arbiter = the Safe. No Safe accept-ownership step."
 }

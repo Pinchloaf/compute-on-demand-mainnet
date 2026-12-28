@@ -235,7 +235,16 @@ export class StarterNode {
       groupPeers.set(k, peers);
       if (m.tokensPerSec && !(cur.tokensPerSec >= m.tokensPerSec)) cur.tokensPerSec = m.tokensPerSec;
       const ms = mstats[TOOL_OF[kind]][m.id] || {};
-      Object.assign(cur, { bestAskRatio: ms.bestAskRatio ?? null, medianFillRatio: ms.medianFillRatio ?? null, fills24h: ms.fills24h || 0 });
+      // Asks are per live peer in this variant; fill history has no variant key, so median/fills stay ID-wide.
+      let bestAskRatio = null;
+      const tool = TOOL_OF[kind];
+      for (const pid of peers) {
+        const ask = this.book.asks.get(pid);
+        if (!ask || ask.ratios[tool] == null) continue;
+        const ratio = ask.ratios[`${tool}@${m.id}`] ?? ask.ratios[tool];
+        if (bestAskRatio == null || ratio < bestAskRatio) bestAskRatio = ratio;
+      }
+      Object.assign(cur, { bestAskRatio, medianFillRatio: ms.medianFillRatio ?? null, fills24h: ms.fills24h || 0 });
       models.set(k, cur);
     }
     const relaySvc = node.services.relay;

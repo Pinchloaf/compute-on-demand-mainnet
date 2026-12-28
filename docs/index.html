@@ -78,7 +78,6 @@
     }
     * { box-sizing: border-box; }
     html { scroll-behavior: smooth; scroll-padding-top: var(--header-h, 10rem); }
-    section[id] { scroll-margin-top: var(--header-h, 10rem); }
     body {
       margin: 0;
       background: var(--bg);
@@ -203,7 +202,7 @@
 
         <h3>MCP config (Claude Desktop, Cursor, LM Studio)</h3>
         <div class="code">
-          <div class="label"><span>mcp.json</span><button class="copy" type="button" data-copy="cfg-json">Copy</button></div>
+          <div class="label"><span>mcp.json</span><button class="copy" type="button" data-copy="cfg-json" aria-label="Copy mcp.json">Copy</button></div>
           <pre><code id="cfg-json">{
   "mcpServers": {
     "compute-on-demand": {
@@ -220,7 +219,7 @@
 
         <h3>Or run it from a terminal</h3>
         <div class="code">
-          <div class="label"><span>shell</span><button class="copy" type="button" data-copy="cfg-cli">Copy</button></div>
+          <div class="label"><span>shell</span><button class="copy" type="button" data-copy="cfg-cli" aria-label="Copy shell">Copy</button></div>
           <pre><code id="cfg-cli">npx -y compute-on-demand mcp</code></pre>
         </div>
 
@@ -336,16 +335,18 @@
       var timer = null;
       btn.addEventListener("click", function () {
         var el = document.getElementById(btn.getAttribute("data-copy"));
-        if (!el || !navigator.clipboard) return;
+        if (!el) return;
+        var fail = function () {
+          btn.textContent = "Select and copy";
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(function () { btn.textContent = orig; timer = null; }, 2500);
+        };
+        if (!navigator.clipboard || !navigator.clipboard.writeText) { fail(); return; }
         navigator.clipboard.writeText(el.textContent).then(function () {
           btn.textContent = "Copied";
           if (timer) clearTimeout(timer);
           timer = setTimeout(function () { btn.textContent = orig; timer = null; }, 1500);
-        }).catch(function () {
-          btn.textContent = "Select and copy";
-          if (timer) clearTimeout(timer);
-          timer = setTimeout(function () { btn.textContent = orig; timer = null; }, 2500);
-        });
+        }).catch(fail);
       });
     });
   </script>

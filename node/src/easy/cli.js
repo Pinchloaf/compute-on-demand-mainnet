@@ -12,6 +12,7 @@
 import { layout, network } from "./paths.js";
 import * as SC from "./seller-control.js";
 import * as SU from "./setup.js";
+import { formatReleaseVersion } from "./updates.js";
 
 const [cmd, ...rest] = process.argv.slice(2);
 const has = (f) => rest.includes(f);
@@ -42,7 +43,8 @@ async function main() {
     case "status": {
       const s = SC.status(L);
       if (has("--json")) return print(s);
-      const upd = s.updates && s.updates.pending ? (s.updates.ownerDecision === "decline" ? "\nUpdate: release v" + s.updates.pendingVersion + " was declined by the owner and will not be installed." : s.updates.ownerDecision === "approve" ? "\nUpdate: release v" + s.updates.pendingVersion + " was approved by the owner." : "\nUpdate: release v" + s.updates.pendingVersion + " is waiting for the owner (approve or decline it in Start menu > Compute on Demand Setup).") : "";
+      const pendingLabel = s.updates && s.updates.pendingVersion != null ? formatReleaseVersion(s.updates.pendingVersion) : "";
+      const upd = s.updates && s.updates.pending ? (s.updates.ownerDecision === "decline" ? "\nUpdate: release v" + pendingLabel + " was declined by the owner and will not be installed." : s.updates.ownerDecision === "approve" ? "\nUpdate: release v" + pendingLabel + " was approved by the owner." : "\nUpdate: release v" + pendingLabel + " is waiting for the owner (approve or decline it in Start menu > Compute on Demand Setup).") : "";
       return print(`Seller: ${s.state}${s.modelsOffered.length ? ` (offering ${s.modelsOffered.join(", ")})` : ""}${s.lastError ? `\nLast error: ${s.lastError}` : ""}${s.note ? `\n${s.note}` : ""}` + upd);
     }
     case "start":

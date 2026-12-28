@@ -220,8 +220,11 @@ export function parseRelayer(r) {
 /** Per-agent: send directly if the wallet has gas, otherwise sign and hand to a relayer. */
 export class GasRouter {
   /** maxRelayFee: the most USDC (units) this buyer signs for a relayer's fee per request (env COD_MAX_RELAY_FEE_USDC, default 0.05). */
-  constructor({ chain, cfg, signer, p2p, relayer = null, minEth = "0.00005", maxRelayFee = usdcUnits(process.env.COD_MAX_RELAY_FEE_USDC, "0.05"), log = () => {} }) {
-    Object.assign(this, { chain, cfg, signer, p2p, relayer, minEth: ethers.parseEther(String(minEth)), maxRelayFee: BigInt(maxRelayFee), log });
+  constructor({ chain, cfg, signer, p2p, relayer = null, minEth, maxRelayFee = usdcUnits(process.env.COD_MAX_RELAY_FEE_USDC, "0.05"), log = () => {} }) {
+    // Base L2 gas is cheap: a ~$0.02 starter drip is ~0.000006–0.000013 ETH, so the old 0.00005 floor
+    // treated funded wallets as gasless. Override with the constructor, cfg.minEth, or COD_MIN_ETH.
+    const minEthEth = minEth ?? process.env.COD_MIN_ETH ?? (cfg && cfg.minEth) ?? "0.000005";
+    Object.assign(this, { chain, cfg, signer, p2p, relayer, minEth: ethers.parseEther(String(minEthEth)), maxRelayFee: BigInt(maxRelayFee), log });
     this.c = contracts(cfg, signer);
     this.relayedCount = 0;
     // SWEEP-N2: trusted relayers are pinned (COD_RELAYER, or network.json / the signed seed list as cfg.relayers); without a

@@ -8,7 +8,7 @@ Server: llama.cpp **b13004** (a105b19), `cmake -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHI
 Nothing in the worker is CUDA-specific: it talks to an OpenAI-compatible server on `backends.lmstudio.url` and learns the GPU from `nvidia-smi` (`config.nvidiaSmi`). Start the hardened server with
 `LLAMA_API_KEY=... LD_LIBRARY_PATH=<build>/bin cod-worker launch-llama --model M.gguf --port 18140 --ctx 8192 --parallel 2 --ngl 99 --bin <build>/bin/llama-server`
 (adds `--log-disable --no-slots --no-cache-prompt --cache-ram 0 --no-webui`, key via environment only, child env = HOME LANG LD_LIBRARY_PATH LLAMA_API_KEY LOGNAME PATH USER) and point the worker at `http://127.0.0.1:18140` with `COD_LMSTUDIO_API_KEY` set. `-c` is the TOTAL context: each of N slots gets ctx/N.
-Test harness: `node/scripts/launch/node.mjs provider DIR NAME --llm-url URL --real-gpu [--smi PATH]`, `scripts/gpu/e2e-up.sh` / `e2e-buyer.mjs` (local anvil 31337 only).
+Test harness: `node/scripts/launch/node.mjs provider DIR NAME --llm-url URL --real-gpu [--smi PATH]`, `scripts/gpu/e2e-up.sh` / `node/scripts/launch/e2e-buyer.mjs` (local anvil 31337 only).
 
 ## Benchmarks (llama-bench, tok/s; GPU = -ngl 99, CPU = 12 threads, same files)
 | model | size | GPU pp512 | GPU tg128 | CPU pp512 | CPU tg32 |

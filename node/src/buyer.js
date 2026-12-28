@@ -144,7 +144,7 @@ export function dropSilent(silent, expect, book, now = Date.now(), freshMs = ask
 /** Peer-supplied labels (provider names): printable, one line, short. */
 export function cleanLabel(v, max = 64) {
   if (v == null) return v;
-  return String(v).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+  return [...String(v).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim()].slice(0, max).join("");
 }
 
 export class Buyer {

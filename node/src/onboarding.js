@@ -29,8 +29,11 @@ export function proposeAsks(book, tools, { markdown = 0.95, floor = 0.5, hosting
     if (st.medianFillRatio != null) (base = st.medianFillRatio), (basis = `median fill ${st.medianFillRatio}x over ${st.fills24h} fill(s)`);
     else if (st.bestAskRatio != null) (base = st.bestAskRatio), (basis = `cheapest live ask ${st.bestAskRatio}x`);
     let ratio = Math.round(base * markdown * 1000) / 1000;
-    if (ratio < floor) (ratio = floor), (basis += `; clamped to the owner floor ${floor}x`);
-    out[key] = { askRatio: ratio, basis: `${basis} x ${markdown}` };
+    if (ratio < floor) {
+      ratio = floor;
+      basis += `; clamped to the owner floor ${floor}x`;
+      out[key] = { askRatio: ratio, basis };
+    } else out[key] = { askRatio: ratio, basis: `${basis} x ${markdown}` };
   }
   return out;
 }
