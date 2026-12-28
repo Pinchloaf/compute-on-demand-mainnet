@@ -1,0 +1,121 @@
+# Publish compute-on-demand to npm with Trusted Publishing (OIDC). No long-lived npm tokens.
+# Register this file on npmjs.com as the trusted publisher workflow filename: npm-publish.yml
+# Actions are pinned to the same commit SHAs as ci.yml.
+name: npm-publish
+on:
+  release:
+    types: [published]
+  workflow_dispatch: {}
+permissions:
+  contents: read
+  id-token: write # required for npm OIDC trusted publishing and provenance
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Release events already point at the tag; pin it so a later default-branch commit cannot slip in.
+          ref: ${{ github.event.release.tag_name || github.sha }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Ensure Node 22.14+ and npm 11.5.1+ for OIDC trusted publishing
+        run: |
+          set -euo pipefail
+          # Node 22 ships with npm 10.x; trusted publishing needs npm >= 11.5.1.
+          npm install -g npm@latest
+          node -v
+          npm -v
+          node <<'EOF'
+          const [maj, min] = process.versions.node.split(".").map(Number);
+          if (maj < 22 || (maj === 22 && min < 14)) {
+            console.error(`Node ${process.versions.node} is too old; npm OIDC trusted publishing requires Node 22.14.0 or later`);
+            process.exit(1);
+          }
+          EOF
+          npm_ver="$(npm -v)"
+          node -e '
+            const v = process.argv[1].split(".").map(Number);
+            const ok = v[0] > 11 || (v[0] === 11 && (v[1] > 5 || (v[1] === 5 && (v[2] || 0) >= 1)));
+            if (!ok) {
+              console.error("npm " + process.argv[1] + " is too old; trusted publishing requires npm >= 11.5.1");
+              process.exit(1);
+            }
+          ' "$npm_ver"
+      - name: Sanity check package metadata and unpublished version
+        run: |
+          set -euo pipefail
+          node <<'EOF'
+          const fs = require("fs");
+          const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+          if (pkg.name !== "compute-on-demand") {
+            console.error(`Expected package name compute-on-demand at the repository root, got ${pkg.name}`);
+            process.exit(1);
+          }
+          if (pkg.private) {
+            console.error("Root package.json is marked private; refusing to publish");
+            process.exit(1);
+          }
+          if (!pkg.version) {
+            console.error("package.json is missing version");
+            process.exit(1);
+          }
+          console.log(`Publishing ${pkg.name}@${pkg.version} from the repository root`);
+          EOF
+          if [ "${{ github.event_name }}" = "release" ]; then
+            tag="${{ github.event.release.tag_name }}"
+            expected="${tag#v}"
+            actual="$(node -p "require('./package.json').version")"
+            if [ "$expected" != "$actual" ]; then
+              echo "::error::Release tag ${tag} does not match package.json version ${actual}"
+              exit 1
+            fi
+          fi
+          name="$(node -p "require('./package.json').name")"
+          version="$(node -p "require('./package.json').version")"
+          if npm view "${name}@${version}" version >/dev/null 2>&1; then
+            echo "::error::${name}@${version} is already published on npm. Bump package.json before publishing."
+            exit 1
+          fi
+          echo "${name}@${version} is not on npm yet; continuing."
+      - name: Dry-run pack and confirm tarball is clean
+        run: |
+          set -euo pipefail
+          # Root package has no lockfile and no prepublish/build scripts; pack uses the files whitelist.
+          npm pack --dry-run --json --ignore-scripts > /tmp/npm-pack.json
+          cat /tmp/npm-pack.json
+          node <<'EOF'
+          const fs = require("fs");
+          const pack = JSON.parse(fs.readFileSync("/tmp/npm-pack.json", "utf8"))[0];
+          const files = pack.files.map((f) => f.path.replace(/\\/g, "/"));
+          const bad = files.filter((f) =>
+            /(^|\/)(test|tests|node_modules|\.git|docs|contracts|scripts|demo-state|release)\//.test(f) ||
+            /\.test\.(c|m)?js$/.test(f) ||
+            /(^|\/)\.env/.test(f) ||
+            /wallet\.json$|\.pem$|\.key$|peer-key\.pb$|keystore|credentials\.json$|\.sqlite|\.db$|\.log$/.test(f)
+          );
+          if (bad.length) {
+            console.error("Tarball contains files that must not be published:");
+            for (const f of bad) console.error("  " + f);
+            process.exit(1);
+          }
+          const secret = [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, /private[_ ]?key["'\s:=]+0x[0-9a-fA-F]{64}\b/i];
+          for (const f of files) {
+            const text = fs.readFileSync(f, "utf8");
+            for (const re of secret) {
+              if (re.test(text)) {
+                console.error(f + " contains secret-like content");
+                process.exit(1);
+              }
+            }
+          }
+          console.log(`npm pack --dry-run: ${pack.id} (${files.length} files, ${pack.size} bytes packed)`);
+          EOF
+      - name: Publish to npm with OIDC provenance
+        run: npm publish --provenance --access public --ignore-scripts
