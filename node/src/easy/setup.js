@@ -370,7 +370,7 @@ export async function setupDefaults(L, { probeFn, ports } = {}) {
     det = { best: null, hint: e.message };
   }
   const best = det?.best || null;
-  const lmsUp = !!(best && (best.ok || best.authRequired || !best.offline));
+  const lmsUp = !!(best && (best.ok || best.authRequired || best.compatible));
   const configured = !!(s.completedAt || wallets(L).buyer.exists() || wallets(L).seller.exists());
   const mode = s.mode || (lmsUp ? { buy: true, sell: true } : { buy: true, sell: false });
   const lim = proposedLimits();

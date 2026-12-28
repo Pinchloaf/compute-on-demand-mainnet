@@ -138,9 +138,11 @@ class Hub {
   quoteFor(tool, args = {}) {
     if (!this.pricing.tools[tool] || tool === "list_tools") throw err("Unknown tool", 404);
     const { wait_seconds, paymentPayload, tier, ...rest } = args || {};
-    const norm = S.normalizeArgs(tool, rest, this.pricing);
-    const usd = S.priceUsd(this.pricing, tool, norm);
-    return { tool, quote: this.quote(usd), freeTierEligible: (this.pricing.freeTier.tools || []).includes(tool) && !S.exceedsFree(tool, rest, this.pricing), x402Network: B.networkOf(this.pricing, this.env) };
+    const freeTierEligible = (this.pricing.freeTier.tools || []).includes(tool) && !S.exceedsFree(tool, rest, this.pricing);
+    const useFree = tier === "free" && freeTierEligible;
+    const norm = S.normalizeArgs(tool, rest, this.pricing, { free: useFree });
+    const usd = useFree ? 0 : S.priceUsd(this.pricing, tool, norm);
+    return { tool, quote: this.quote(usd, { payUnit: useFree ? "free" : "paid" }), freeTierEligible, x402Network: B.networkOf(this.pricing, this.env) };
   }
   networkCapabilities() {
     const tools = new Set();

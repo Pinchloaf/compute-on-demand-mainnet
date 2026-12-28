@@ -160,7 +160,11 @@ function normalizeArgs(tool, args = {}, pricing, { free = false } = {}) {
     }
     case "run_cpu_task": {
       if (!CPU_TASKS.includes(a.task)) throw bad(`task must be one of ${CPU_TASKS.join(", ")}`);
-      return { task: a.task, input: str(a.input, 1000000, "input", true) };
+      // Worker accepts a blank string; missing / non-string input is still refused.
+      if (a.input == null) throw bad("input is required");
+      if (typeof a.input !== "string") throw bad("input must be a string");
+      if (a.input.length > 1000000) throw bad("input is longer than 1000000 characters");
+      return { task: a.task, input: a.input };
     }
     default:
       throw bad("Unknown tool", 404);
