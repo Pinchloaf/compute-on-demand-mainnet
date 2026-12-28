@@ -2,6 +2,7 @@
 // Argument validation, pricing, content filtering and result checks for hub jobs.
 const crypto = require("node:crypto");
 const path = require("node:path");
+const zlib = require("node:zlib");
 
 function bad(msg, status = 400) {
   return Object.assign(new Error(msg), { status });
@@ -254,21 +255,93 @@ function imageInfo(buf) {
 }
 /** Lower bound on an audio file's length in seconds: exact for PCM WAV, else size / 40 KB (320 kbps). */
 function audioMinSeconds(buf) {
-  if (buf.length >= 44 && buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WAVE") {
-    let i = 12, rate = 0;
+  if (buf.length >= 12 && buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WAVE") {
+    let i = 12, fmt = null, dataBytes = 0, sawData = false;
     while (i + 8 <= buf.length) {
       const id = buf.toString("ascii", i, i + 4), len = buf.readUInt32LE(i + 4);
-      if (id === "fmt " && i + 16 <= buf.length) rate = buf.readUInt32LE(i + 16);
-      if (id === "data" && rate > 0) return Math.min(len, buf.length - i - 8) / rate;
-      i += 8 + len + (len & 1);
+      const start = i + 8;
+      if (start > buf.length) break;
+      const avail = Math.min(len, buf.length - start);
+      if (id === "fmt " && avail >= 16) {
+        fmt = {
+          audioFormat: buf.readUInt16LE(start),
+          channels: buf.readUInt16LE(start + 2),
+          sampleRate: buf.readUInt32LE(start + 4),
+          byteRate: buf.readUInt32LE(start + 8),
+          blockAlign: buf.readUInt16LE(start + 12),
+          bitsPerSample: buf.readUInt16LE(start + 14),
+        };
+        // WAVE_FORMAT_EXTENSIBLE: the real format is the first two bytes of the SubFormat GUID.
+        if (fmt.audioFormat === 0xfffe && avail >= 40) fmt.audioFormat = buf.readUInt16LE(start + 24);
+      }
+      if (id === "data") {
+        dataBytes = avail;
+        sawData = true;
+        break;
+      }
+      const step = 8 + len + (len & 1);
+      if (step < 8) break;
+      i += step;
+    }
+    if (fmt && sawData && fmt.sampleRate > 0 && fmt.channels > 0) {
+      const pcm = fmt.audioFormat === 1 || fmt.audioFormat === 3; // PCM or IEEE float
+      const bytesPerSample = fmt.bitsPerSample / 8;
+      const derivedAlign = Number.isInteger(bytesPerSample) && bytesPerSample > 0 ? fmt.channels * bytesPerSample : 0;
+      if (pcm && derivedAlign > 0) {
+        // BUG-070: duration is data size / (sampleRate * frame size). The header byteRate is attacker-controlled
+        // and is ignored; a larger blockAlign only lengthens the measured duration (fail closed on underpayment).
+        const frame = Math.max(fmt.blockAlign || 0, derivedAlign);
+        return dataBytes / (fmt.sampleRate * frame);
+      }
+      // Compressed WAV: an inflated byteRate must not shrink the billed length below the opaque-format floor.
+      const byHeader = fmt.byteRate > 0 ? dataBytes / fmt.byteRate : 0;
+      return Math.max(byHeader, dataBytes / 40000, buf.length / 40000);
     }
   }
   return buf.length / 40000;
 }
+const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+/** Header-only PNG info for sizing an input (imageInfo may only see a prefix of a large file). */
 function pngInfo(buf) {
   if (!buf || buf.length < 33) return null;
-  if (buf.readUInt32BE(0) !== 0x89504e47 || buf.toString("ascii", 12, 16) !== "IHDR") return null;
-  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20), colorType: buf[25] };
+  if (!buf.subarray(0, 8).equals(PNG_SIG)) return null;
+  if (buf.readUInt32BE(8) !== 13 || buf.toString("ascii", 12, 16) !== "IHDR") return null;
+  const width = buf.readUInt32BE(16), height = buf.readUInt32BE(20);
+  if (!width || !height) return null;
+  return { width, height, colorType: buf[25] };
+}
+/** Full PNG result check: signature, IHDR, chunk CRCs, at least one IDAT, IEND, no trailing bytes. */
+function pngComplete(buf) {
+  const header = pngInfo(buf);
+  if (!header) return null;
+  let off = 8, sawIHDR = false, sawIDAT = false, sawIEND = false, idatClosed = false;
+  while (off + 12 <= buf.length) {
+    const len = buf.readUInt32BE(off);
+    if (len > buf.length - off - 12) return null;
+    const type = buf.toString("ascii", off + 4, off + 8);
+    if (!/^[A-Za-z]{4}$/.test(type)) return null;
+    const crcGot = buf.readUInt32BE(off + 8 + len);
+    const crcExp = zlib.crc32(buf.subarray(off + 4, off + 8 + len)) >>> 0;
+    if (crcGot !== crcExp) return null;
+    if (!sawIHDR) {
+      if (type !== "IHDR" || len !== 13) return null;
+      sawIHDR = true;
+    } else if (type === "IHDR") return null;
+    if (type === "IDAT") {
+      if (idatClosed) return null;
+      sawIDAT = true;
+    } else if (sawIDAT && type !== "IEND") {
+      idatClosed = true;
+    }
+    off += 12 + len;
+    if (type === "IEND") {
+      if (len !== 0 || !sawIDAT) return null;
+      sawIEND = true;
+      break;
+    }
+  }
+  if (!sawIHDR || !sawIDAT || !sawIEND || off !== buf.length) return null;
+  return header;
 }
 function cpuTask(task, input) {
   if (task === "sha256") return { sha256: crypto.createHash("sha256").update(input, "utf8").digest("hex") };
@@ -294,7 +367,7 @@ function validateResult(tool, args, result, pricing) {
   if (size > pricing.limits.maxResultBytes) return { ok: false, hard: true, reason: "result too large" };
   if (["generate_image", "upscale_image", "remove_background"].includes(tool)) {
     if (result.type !== "image" || result.mime !== "image/png") return { ok: false, hard: true, reason: "expected a PNG image" };
-    const info = pngInfo(Buffer.from(result.base64 || "", "base64"));
+    const info = pngComplete(Buffer.from(result.base64 || "", "base64"));
     if (!info) return { ok: false, hard: true, reason: "not a valid PNG" };
     if (tool === "generate_image" && (info.width !== args.width || info.height !== args.height))
       return { ok: false, hard: true, reason: `wrong size ${info.width}x${info.height}, expected ${args.width}x${args.height}` };

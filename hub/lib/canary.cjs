@@ -98,7 +98,18 @@ function checkCanary(tool, expect, result) {
   }
   if (expect.kind === "sum") {
     const nums = (visibleText(text).replace(/(\d),(\d{3})/g, "$1$2").match(/-?\d+/g) || []).map(Number);
-    return nums.includes(expect.value) ? { ok: true } : { ok: false, reason: "llm canary: wrong or missing answer" };
+    // BUG-071: "includes the sum" is not enough: two 2-digit addends make every sum land in 20..198, so a reply
+    // that enumerates that range would pass every canary. The prompt asks for just the number; a working model
+    // may still restate the addends or a short calculation, but a long list / consecutive run is not an answer.
+    if (!nums.includes(expect.value)) return { ok: false, reason: "llm canary: wrong or missing answer" };
+    const distinct = [...new Set(nums)].sort((a, b) => a - b);
+    if (nums.length > 8 || distinct.length > 8) return { ok: false, reason: "llm canary: wrong or missing answer" };
+    let run = 1;
+    for (let i = 1; i < distinct.length; i++) {
+      run = distinct[i] === distinct[i - 1] + 1 ? run + 1 : 1;
+      if (run >= 6) return { ok: false, reason: "llm canary: wrong or missing answer" };
+    }
+    return { ok: true };
   }
   if (expect.kind === "digits") {
     const heard = spokenDigits(text);

@@ -1,14 +1,14 @@
 // Result comparison used by dispute verifiers. The verifier re-runs the job and compares its
 // output with the provider's committed result:
 //   - deterministic jobs (run_cpu_task): exact match of the canonical JSON
-//   - images: perceptual hash (dHash 64-bit, Hamming distance) + 8x8 colour thumbnail distance
+//   - images: perceptual hash (dHash 64-bit, Hamming distance) + 8x8 colour thumbnail distance + alpha mask
 //   - text (llm_chat, transcribe_audio): character-trigram cosine similarity
 // Thresholds are deliberately loose: the question is "did the provider do this job" (right
 // model/prompt/seed), not "is it bit-identical" (GPUs and samplers are not deterministic).
 import zlib from "node:zlib";
 import { canonical } from "./chain.js";
 
-export const THRESHOLDS = { imageHammingMax: 10, imageColorMax: 24, imageSsimMin: 0.6, imageDetailMin: 0.7, imageDetailMax: 1.43, textCosineMin: 0.5, textContentF1Min: 0.5, textContentF1MinShort: 0.66, textLengthRatioMin: 0.5, textLengthRatioMax: 2, textLengthRatioFrom: 80 };
+export const THRESHOLDS = { imageHammingMax: 10, imageColorMax: 24, imageSsimMin: 0.6, imageDetailMin: 0.7, imageDetailMax: 1.43, imageAlphaMax: 24, imageAlphaSsimMin: 0.6, textCosineMin: 0.5, textContentF1Min: 0.5, textContentF1MinShort: 0.66, textLengthRatioMin: 0.5, textLengthRatioMax: 2, textLengthRatioFrom: 80 };
 // H3 (t245u): trigram cosine alone matched any fluent English: a generic filler answer scored 0.50-0.54 against a real one
 // and passed at temperature 0, and unrelated text passed the 0.3 bar used for temperature > 0. Text now has to share real
 // content with the verifier's answer: stopword-stripped, lightly stemmed content words that are NOT in the prompt (so a
@@ -56,11 +56,16 @@ export function decodePng(buf) {
       cur[i] = p & 255;
     }
   }
-  const rgb = (x, y) => {
+  const rgba = (x, y) => {
     const o = (y * w + x) * ch;
-    return ch >= 3 ? [out[o], out[o + 1], out[o + 2]] : [out[o], out[o], out[o]];
+    if (ch === 4) return [out[o], out[o + 1], out[o + 2], out[o + 3]];
+    if (ch === 2) return [out[o], out[o], out[o], out[o + 1]]; // gray + alpha
+    if (ch >= 3) return [out[o], out[o + 1], out[o + 2], 255];
+    return [out[o], out[o], out[o], 255];
   };
-  return { width: w, height: h, rgb };
+  const rgb = (x, y) => rgba(x, y).slice(0, 3);
+  const alpha = (x, y) => rgba(x, y)[3];
+  return { width: w, height: h, rgb, alpha, hasAlpha: ch === 2 || ch === 4 };
 }
 
 // Box-average resample to gw x gh, RGB.
@@ -102,6 +107,33 @@ function grayGrid(img, gw, gh) {
   }
   return g;
 }
+function alphaGrid(img, gw, gh) {
+  const g = new Float64Array(gw * gh);
+  const sx = Math.max(1, Math.floor(img.width / gw / 4)), sy = Math.max(1, Math.floor(img.height / gh / 4));
+  for (let gy = 0; gy < gh; gy++) {
+    const y0 = Math.floor((gy * img.height) / gh), y1 = Math.max(y0 + 1, Math.floor(((gy + 1) * img.height) / gh));
+    for (let gx = 0; gx < gw; gx++) {
+      const x0 = Math.floor((gx * img.width) / gw), x1 = Math.max(x0 + 1, Math.floor(((gx + 1) * img.width) / gw));
+      let s = 0, n = 0;
+      for (let y = y0; y < y1; y += sy) for (let x = x0; x < x1; x += sx) { s += img.alpha(x, y); n++; }
+      g[gy * gw + gx] = s / n;
+    }
+  }
+  return g;
+}
+function alphaThumb(img, gw, gh) {
+  const t = [];
+  for (let gy = 0; gy < gh; gy++)
+    for (let gx = 0; gx < gw; gx++) {
+      const x0 = Math.floor((gx * img.width) / gw), x1 = Math.max(x0 + 1, Math.floor(((gx + 1) * img.width) / gw));
+      const y0 = Math.floor((gy * img.height) / gh), y1 = Math.max(y0 + 1, Math.floor(((gy + 1) * img.height) / gh));
+      let s = 0, n = 0;
+      const step = Math.max(1, Math.floor((x1 - x0) / 8));
+      for (let y = y0; y < y1; y += step) for (let x = x0; x < x1; x += step) { s += img.alpha(x, y); n++; }
+      t.push(s / n);
+    }
+  return t;
+}
 export function ssim(a, b, w, h, win = 8) {
   const C1 = (0.01 * 255) ** 2, C2 = (0.03 * 255) ** 2;
   let sum = 0, n = 0;
@@ -135,7 +167,14 @@ export function compareImages(aB64, bB64) {
   const s = ssim(grayGrid(A, S, S), grayGrid(B, S, S), S, S);
   const ea = detailEnergy(grayGrid(A, D, D), D, D), eb = detailEnergy(grayGrid(B, D, D), D, D);
   const detail = eb > 0.5 ? ea / eb : ea > 0.5 ? 99 : 1; // provided / verifier (flat images: 1)
-  return { hamming, color: Math.round(color * 10) / 10, ssim: Math.round(s * 1000) / 1000, detail: Math.round(detail * 100) / 100, sizeMatch: A.width === B.width && A.height === B.height };
+  // BUG-072: RGB metrics ignore transparency. For remove_background the alpha mask is the result, so a fully
+  // transparent copy of the verifier image must not score as a match. RGB / gray images are treated as opaque.
+  const aa = alphaThumb(A, 8, 8), ba = alphaThumb(B, 8, 8);
+  let ad = 0;
+  for (let i = 0; i < 64; i++) ad += Math.abs(aa[i] - ba[i]);
+  const alpha = ad / 64;
+  const as = ssim(alphaGrid(A, S, S), alphaGrid(B, S, S), S, S);
+  return { hamming, color: Math.round(color * 10) / 10, ssim: Math.round(s * 1000) / 1000, detail: Math.round(detail * 100) / 100, alpha: Math.round(alpha * 10) / 10, alphaSsim: Math.round(as * 1000) / 1000, sizeMatch: A.width === B.width && A.height === B.height };
 }
 
 // ---------------------------------------------------------------- text
@@ -214,8 +253,9 @@ export function judge(tool, args, provided, mine, th = THRESHOLDS) {
       const c = compareImages(provided.base64, mine.base64);
       // SWEEP-J2: market jobs run the built-in workflow only (workflowsDir is ignored); a result that names another workflow is wrong
       if (provided.workflow && mine.workflow && provided.workflow !== mine.workflow) return { providerCorrect: false, method: "workflow", detail: `result made with workflow ${String(provided.workflow).slice(0, 24)}, the built-in one is ${String(mine.workflow).slice(0, 24)}` };
-      const okay = c.sizeMatch && c.hamming <= th.imageHammingMax && c.color <= th.imageColorMax && c.ssim >= th.imageSsimMin && c.detail >= th.imageDetailMin && c.detail <= th.imageDetailMax;
-      return { providerCorrect: okay, method: "dhash+color+ssim+detail", detail: `hamming ${c.hamming}/64 (max ${th.imageHammingMax}), colour distance ${c.color} (max ${th.imageColorMax}), SSIM ${c.ssim} (min ${th.imageSsimMin}), detail ratio ${c.detail} (${th.imageDetailMin}..${th.imageDetailMax}), size ${c.sizeMatch ? "same" : "different"}` };
+      const alphaMax = th.imageAlphaMax ?? THRESHOLDS.imageAlphaMax, alphaSsimMin = th.imageAlphaSsimMin ?? THRESHOLDS.imageAlphaSsimMin;
+      const okay = c.sizeMatch && c.hamming <= th.imageHammingMax && c.color <= th.imageColorMax && c.ssim >= th.imageSsimMin && c.detail >= th.imageDetailMin && c.detail <= th.imageDetailMax && c.alpha <= alphaMax && c.alphaSsim >= alphaSsimMin;
+      return { providerCorrect: okay, method: "dhash+color+ssim+detail+alpha", detail: `hamming ${c.hamming}/64 (max ${th.imageHammingMax}), colour distance ${c.color} (max ${th.imageColorMax}), SSIM ${c.ssim} (min ${th.imageSsimMin}), detail ratio ${c.detail} (${th.imageDetailMin}..${th.imageDetailMax}), alpha distance ${c.alpha} (max ${alphaMax}), alpha SSIM ${c.alphaSsim} (min ${alphaSsimMin}), size ${c.sizeMatch ? "same" : "different"}` };
     } catch (e) {
       return { providerCorrect: false, method: "phash", detail: "undecodable image: " + e.message };
     }
