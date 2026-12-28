@@ -220,8 +220,11 @@ export function parseRelayer(r) {
 /** Per-agent: send directly if the wallet has gas, otherwise sign and hand to a relayer. */
 export class GasRouter {
   /** maxRelayFee: the most USDC (units) this buyer signs for a relayer's fee per request (env COD_MAX_RELAY_FEE_USDC, default 0.05). */
-  constructor({ chain, cfg, signer, p2p, relayer = null, minEth = "0.00005", maxRelayFee = usdcUnits(process.env.COD_MAX_RELAY_FEE_USDC, "0.05"), log = () => {} }) {
-    Object.assign(this, { chain, cfg, signer, p2p, relayer, minEth: ethers.parseEther(String(minEth)), maxRelayFee: BigInt(maxRelayFee), log });
+  constructor({ chain, cfg, signer, p2p, relayer = null, minEth, maxRelayFee = usdcUnits(process.env.COD_MAX_RELAY_FEE_USDC, "0.05"), log = () => {} }) {
+    // Base L2 gas is cheap: a ~$0.02 starter drip is ~0.000006–0.000013 ETH, so the old 0.00005 floor
+    // treated funded wallets as gasless. Override with the constructor, cfg.minEth, or COD_MIN_ETH.
+    const minEthEth = minEth ?? process.env.COD_MIN_ETH ?? (cfg && cfg.minEth) ?? "0.000005";
+    Object.assign(this, { chain, cfg, signer, p2p, relayer, minEth: ethers.parseEther(String(minEthEth)), maxRelayFee: BigInt(maxRelayFee), log });
     this.c = contracts(cfg, signer);
     this.relayedCount = 0;
     // SWEEP-N2: trusted relayers are pinned (COD_RELAYER, or network.json / the signed seed list as cfg.relayers); without a
@@ -384,7 +387,8 @@ export class GasRouter {
     const nonce = BigInt(ethers.hexlify(ethers.randomBytes(16)));
     const sig = await this.signer.signTypedData(this.dom("CodJobEscrow", this.cfg.escrow), JOB_REQUEST_TYPES, { buyer: this.signer.address, provider, amount, deadline, specHash, capBit, requireDisputable: !!requireDisputable, maxRelayFee, nonce, expiry });
     const p = await this.permit(this.cfg.escrow, BigInt(amount) + maxRelayFee);
-    return this.relay("createJobWithSig", [this.signer.address, provider, amount, deadline, specHash, capBit, !!requireDisputable, maxRelayFee, nonce, expiry, sig, 0n, p.value, p.deadline, p.v, p.r, p.s]);
+    // Relayer missing/failed + any ETH: self-pay createJob. The buyer must have approved the escrow first.
+    return this.relayOrSelf("createJobWithSig", [this.signer.address, provider, amount, deadline, specHash, capBit, !!requireDisputable, maxRelayFee, nonce, expiry, sig, 0n, p.value, p.deadline, p.v, p.r, p.s], undefined, () => this.c.escrow.createJob(provider, amount, deadline, specHash, capBit, !!requireDisputable));
   }
   /** Buyer: open a hosting/voucher session (gasless: signed SessionRequest + permit for hold + maxRelayFee). */
   async openSession({ provider, hold, maxSeconds, specHash, maxRelayFee: maxFee = null }) {
@@ -394,7 +398,7 @@ export class GasRouter {
     const nonce = BigInt(ethers.hexlify(ethers.randomBytes(16)));
     const sig = await this.signer.signTypedData(this.dom("CodJobEscrow", this.cfg.escrow), SESSION_REQUEST_TYPES, { buyer: this.signer.address, provider, hold, maxSeconds, specHash, maxRelayFee, nonce, expiry });
     const p = await this.permit(this.cfg.escrow, BigInt(hold) + maxRelayFee);
-    return this.relay("openSessionWithSig", [this.signer.address, provider, hold, maxSeconds, specHash, maxRelayFee, nonce, expiry, sig, 0n, p.value, p.deadline, p.v, p.r, p.s]);
+    return this.relayOrSelf("openSessionWithSig", [this.signer.address, provider, hold, maxSeconds, specHash, maxRelayFee, nonce, expiry, sig, 0n, p.value, p.deadline, p.v, p.r, p.s], undefined, () => this.c.escrow.openSession(provider, hold, maxSeconds, specHash));
   }
   // ---------------------------------------------------------------- appeals (VerdictAppeals, 2-of-3)
   /** Anyone: draw the current appeal stage's verifier (seeded by a later block hash). */

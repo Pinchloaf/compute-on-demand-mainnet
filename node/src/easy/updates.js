@@ -41,6 +41,16 @@ export function installedReleaseVersion(L, net) {
 
 export const updatesConfigured = (net) => !!(net && net.chain && net.chain.governance && net.chain.governance.releases);
 
+/** Owner-facing release label: 203 -> "0.2.3", already-semver values stay unchanged. */
+export function formatReleaseVersion(v) {
+  if (v == null || v === "") return v;
+  const s = String(v);
+  if (/^\d+\.\d+\.\d+$/.test(s)) return s;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 0) return s;
+  return `${Math.floor(n / 10000)}.${Math.floor((n % 10000) / 100)}.${n % 100}`;
+}
+
 /** Two independent RPC readers of the ReleaseRegistry (the adopter refuses fewer). */
 async function chainReaders(net, env) {
   const { ethers } = await import("ethers");

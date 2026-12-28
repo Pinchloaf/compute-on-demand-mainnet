@@ -219,8 +219,8 @@ export class BatchRunner {
     else if (out.pendingSettlements) out.note = `${out.pendingSettlements} escrow(s) from failed attempts are still being refunded / settled in the background; spentUsd drops when they return.`;
     if (pieces) {
       out.pieces = rec.pieces.map((p) => {
-        const best = p.slots.flatMap((s) => s.attempts).filter((a) => OK_STATES.has(a.state));
-        return { index: p.index, tool: p.tool, status: p.status, replicate: p.replicate > 1 ? p.replicate : undefined, attempts: p.slots.reduce((n, s) => n + s.attempts.length, 0), providers: [...new Set(p.slots.flatMap((s) => s.attempts).filter((a) => a.wallet && a.jobId).map((a) => a.wallet))], paidFrom: best.map((a) => ({ jobId: a.jobId, wallet: a.wallet, priceUsd: a.priceUsd })), reason: p.reason, consensus: p.consensus, ...(includeResults && p.status === "done" ? { result: renderResult(p.result, maxChars) } : {}) };
+        const paid = p.slots.flatMap((s) => s.attempts).filter((a) => a.state === "paid");
+        return { index: p.index, tool: p.tool, status: p.status, replicate: p.replicate > 1 ? p.replicate : undefined, attempts: p.slots.reduce((n, s) => n + s.attempts.length, 0), providers: [...new Set(p.slots.flatMap((s) => s.attempts).filter((a) => a.wallet && a.jobId).map((a) => a.wallet))], paidFrom: paid.map((a) => ({ jobId: a.jobId, wallet: a.wallet, priceUsd: a.priceUsd })), reason: p.reason, consensus: p.consensus, ...(includeResults && p.status === "done" ? { result: renderResult(p.result, maxChars) } : {}) };
       });
       if (includeResults) out.results = rec.pieces.map((p) => (p.status === "done" ? renderResult(p.result, maxChars) : null));
     }
@@ -298,7 +298,7 @@ export class BatchRunner {
     for (let waited = 0; ; waited += 1000) {
       if (rec.cancelRequested) return null;
       const avail = r6(rec.spec.budgetUsd - this.#spent(rec) - this.#reserved(rec));
-      const cap = p.maxPerPieceUsd ?? rec.spec.maxPerPieceUsd ?? r6(b.book.quote(p.tool, p.args, { trustedOnly: rec.spec.trustedOnly }).suggestedUsd * 1.5);
+      const cap = p.maxPerPieceUsd ?? rec.spec.maxPerPieceUsd ?? r6(b.book.quote(p.tool, p.args, { trustedOnly: rec.spec.trustedOnly, model: (p.args && p.args.model) || (p.want && p.want.model) || null }).suggestedUsd * 1.5);
       if (avail > 0 && (avail >= cap || this.#reserved(rec) === 0 || waited > 30000)) {
         const att = { n: s.attempts.filter((a) => a.state !== "abandoned").length + 1, state: "bidding", bidMaxUsd: Math.min(cap, avail), capUsd: cap, budgetLimited: avail < cap, startedAt: Date.now() };
         s.attempts.push(att); // reserved from here on
@@ -351,8 +351,8 @@ export class BatchRunner {
       if (verdict === "ok") { s.status = "done"; return; }
       if (verdict === "terminal") { s.status = "failed"; return; }
       // redo
+      if (s.retries >= rec.spec.maxRetries) { s.status = "failed"; s.reason = `retries_exhausted (${att.state}${att.reason ? ": " + att.reason : att.error ? ": " + att.error : ""})`; this.#event(rec, `piece ${p.index}.${s.r}: ${s.reason}`); return; }
       s.retries++;
-      if (s.retries > rec.spec.maxRetries) { s.status = "failed"; s.reason = `retries_exhausted (${att.state}${att.reason ? ": " + att.reason : att.error ? ": " + att.error : ""})`; this.#event(rec, `piece ${p.index}.${s.r}: ${s.reason}`); return; }
       this.#event(rec, `piece ${p.index}.${s.r}: attempt ${att.n} ${att.state}${att.struck ? " (" + att.wallet.slice(0, 8) + " excluded)" : ""}; redo ${s.retries}/${rec.spec.maxRetries}`);
       if (att.state === "unfilled" || att.state === "error") await sleep(this.retryDelayMs);
     }

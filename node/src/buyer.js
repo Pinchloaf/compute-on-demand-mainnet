@@ -144,7 +144,7 @@ export function dropSilent(silent, expect, book, now = Date.now(), freshMs = ask
 /** Peer-supplied labels (provider names): printable, one line, short. */
 export function cleanLabel(v, max = 64) {
   if (v == null) return v;
-  return String(v).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+  return [...String(v).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim()].slice(0, max).join("");
 }
 
 export class Buyer {
@@ -580,6 +580,16 @@ export class Buyer {
       if (al != null && al < amount) throw Object.assign(new Error(`insufficient USDC allowance: the escrow may spend $${usd(al)} of your USDC and this ${what} needs $${usd(amount)} (raise the allowance cap with set_spend_caps); nothing was locked`), { code: "insufficient_usdc_allowance", allowanceUsd: usd(al), needUsd: usd(amount) });
     }
   }
+  /**
+   * True when this wallet pays gas itself, or can fall back to self-pay if a relayer is missing.
+   * Gasless + 0 ETH stays permit-only; gasless + any ETH may send createJob / openSession directly.
+   */
+  async maySelfPayGas() {
+    if (!this.gas || typeof this.gas.gasless !== "function" || !(await this.gas.gasless())) return true;
+    if (!this.chain || typeof this.chain.getBalance !== "function" || !this.signer) return false;
+    const bal = BigInt(await this.chain.getBalance(this.signer.address).catch(() => 0n));
+    return bal > 0n;
+  }
   unfilled(b, tool, args, trustedOnly) {
     const dropped = b.dropped && b.dropped.length ? b.dropped : undefined;
     if (!dropped && b.declines && b.declines.length && b.declines.every((d) => d.reason === "daily_limit")) {
@@ -859,9 +869,10 @@ export class Buyer {
     let tx, now, jobReq;
     try {
       await this.assertFunds(amount + relayMax, "job"); // a clear "insufficient USDC" instead of the contract's bare "transferFrom failed"
-      const gasless = await this.gas.gasless();
-      if (!gasless) {
-        await this.wallet.ensureAllowance(this.chain, this.cfg, priceUsd); // on-chain allowance cap (gasless: exact-amount permit)
+      // Gasless uses an exact-amount permit, but a wallet with any ETH can fall back to self-pay
+      // (relayOrSelf / createJob) and then needs the ERC-20 allowance. Approve whenever self-pay is possible.
+      if (await this.maySelfPayGas()) {
+        await this.wallet.ensureAllowance(this.chain, this.cfg, priceUsd);
         await this.assertFunds(amount, "job", { allowance: true });
       }
       const chainTs = await chainNow(this.chain);
@@ -1539,12 +1550,14 @@ export class Buyer {
     let tx, rc;
     try {
       await this.assertFunds(hold + relayMax, "hosting session");
+      if (!gaslessOpen || (await this.maySelfPayGas())) {
+        await this.wallet.ensureAllowance(this.chain, this.cfg, usd(hold));
+      }
       if (gaslessOpen) {
         const r = await this.gas.openSession({ provider: q.wallet, hold, maxSeconds: q.spec.minutes * 60, specHash: q.specHash, maxRelayFee: relayMax });
         tx = { hash: r.hash };
         rc = { logs: r.logs.filter((l) => String(l.address).toLowerCase() === String(this.cfg.escrow).toLowerCase()) };
       } else {
-        await this.wallet.ensureAllowance(this.chain, this.cfg, usd(hold));
         tx = await this.c.escrow.openSession(q.wallet, hold, q.spec.minutes * 60, q.specHash);
         rc = await tx.wait();
       }

@@ -9,15 +9,22 @@
 //   mcp-entry              print the entry the setup writes into mcp.json
 // Data: COD_EASY_HOME (default ~/.compute-on-demand). Base Sepolia testnet, unless this is the reviewed mainnet release
 // (network.json "releaseChannel": "mainnet", Base mainnet 8453).
-import { layout, network } from "./paths.js";
-import * as SC from "./seller-control.js";
-import * as SU from "./setup.js";
 
+const USAGE = "usage: cli.js setup | mcp | seller | status [--json] | start | stop | pause | resume | enable | connect | disconnect | mcp-entry";
 const [cmd, ...rest] = process.argv.slice(2);
 const has = (f) => rest.includes(f);
 const print = (o) => console.log(typeof o === "string" ? o : JSON.stringify(o, null, 2));
 
 async function main() {
+  // Print usage before loading setup/wallet modules so `cli.js` with no args works on a fresh checkout.
+  if (!cmd) {
+    print(USAGE);
+    return;
+  }
+  const { layout, network } = await import("./paths.js");
+  const SC = await import("./seller-control.js");
+  const SU = await import("./setup.js");
+  const { formatReleaseVersion } = await import("./updates.js");
   const L = layout();
   switch (cmd) {
     case "setup": {
@@ -42,7 +49,8 @@ async function main() {
     case "status": {
       const s = SC.status(L);
       if (has("--json")) return print(s);
-      const upd = s.updates && s.updates.pending ? (s.updates.ownerDecision === "decline" ? "\nUpdate: release v" + s.updates.pendingVersion + " was declined by the owner and will not be installed." : s.updates.ownerDecision === "approve" ? "\nUpdate: release v" + s.updates.pendingVersion + " was approved by the owner." : "\nUpdate: release v" + s.updates.pendingVersion + " is waiting for the owner (approve or decline it in Start menu > Compute on Demand Setup).") : "";
+      const pendingLabel = s.updates && s.updates.pendingVersion != null ? formatReleaseVersion(s.updates.pendingVersion) : "";
+      const upd = s.updates && s.updates.pending ? (s.updates.ownerDecision === "decline" ? "\nUpdate: release v" + pendingLabel + " was declined by the owner and will not be installed." : s.updates.ownerDecision === "approve" ? "\nUpdate: release v" + pendingLabel + " was approved by the owner." : "\nUpdate: release v" + pendingLabel + " is waiting for the owner (approve or decline it in Start menu > Compute on Demand Setup).") : "";
       return print(`Seller: ${s.state}${s.modelsOffered.length ? ` (offering ${s.modelsOffered.join(", ")})` : ""}${s.lastError ? `\nLast error: ${s.lastError}` : ""}${s.note ? `\n${s.note}` : ""}` + upd);
     }
     case "start":
@@ -63,10 +71,8 @@ async function main() {
       network(L);
       return print({ mcpServers: { "compute-on-demand": SU.mcpEntryFor(L) } });
     default:
-      print(
-        "usage: cli.js setup | mcp | seller | status [--json] | start | stop | pause | resume | enable | connect | disconnect | mcp-entry"
-      );
-      process.exit(cmd ? 1 : 0);
+      print(USAGE);
+      process.exit(1);
   }
 }
 main().catch((e) => {

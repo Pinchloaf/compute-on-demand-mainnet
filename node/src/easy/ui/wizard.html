@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Compute on Demand setup</title>
 <style>
-  :root { --bg:#0f1115; --card:#181b22; --line:#2a2f3a; --text:#e8eaf0; --mute:#9aa3b2; --acc:#4f8cff; --ok:#38c172; --warn:#f0b429; --bad:#ef5350; }
+  :root { --bg:#0f1115; --card:#181b22; --line:#2a2f3a; --text:#e8eaf0; --mute:#9aa3b2; --acc:#2357b2; --ok:#38c172; --warn:#f0b429; --bad:#ef5350; }
   * { box-sizing: border-box; }
   body { margin:0; font:15px/1.5 system-ui, Segoe UI, sans-serif; background:var(--bg); color:var(--text); }
   main { max-width: 720px; margin: 0 auto; padding: 28px 18px 60px; }
@@ -176,8 +176,9 @@ function renderUpdate() {
   const decided = u.ownerDecision;
   if (lastPendingVersion != null && u.pendingVersion !== lastPendingVersion) msg("updMsg", "");
   lastPendingVersion = u.pendingVersion;
-  $("updText").textContent = decided === "approve" ? "You approved release v" + u.pendingVersion + ". It is applied by the background seller." : decided === "decline" ? "You declined release v" + u.pendingVersion + ". It will not be installed." : u.staged ? "A new release was endorsed by governance and downloaded and checked. Approve it to install it, or decline." : "A new release was endorsed by governance, but it is not downloaded and checked yet, so it cannot be approved.";
-  $("updTable").innerHTML = [["Installed release", "v" + esc(u.currentVersion)], ["New release", "v" + esc(u.pendingVersion)], ["Release hash", '<span class="mono">' + esc(u.releaseHash || "") + "</span>"]].map(([a, b]) => "<tr><td>" + a + "</td><td>" + b + "</td></tr>").join("");
+  const ver = (v) => { if (v == null || v === "") return ""; const s = String(v); if (/^\d+\.\d+\.\d+$/.test(s)) return s; const n = Number(v); return Number.isInteger(n) && n >= 0 ? Math.floor(n / 10000) + "." + Math.floor((n % 10000) / 100) + "." + (n % 100) : s; };
+  $("updText").textContent = decided === "approve" ? "You approved release v" + ver(u.pendingVersion) + ". It is applied by the background seller." : decided === "decline" ? "You declined release v" + ver(u.pendingVersion) + ". It will not be installed." : u.staged ? "A new release was endorsed by governance and downloaded and checked. Approve it to install it, or decline." : "A new release was endorsed by governance, but it is not downloaded and checked yet, so it cannot be approved.";
+  $("updTable").innerHTML = [["Installed release", "v" + esc(ver(u.currentVersion))], ["New release", "v" + esc(ver(u.pendingVersion))], ["Release hash", '<span class="mono">' + esc(u.releaseHash || "") + "</span>"]].map(([a, b]) => "<tr><td>" + a + "</td><td>" + b + "</td></tr>").join("");
   $("updPassWrap").style.display = D && D.ownerPassphraseSet ? "" : "none";
   $("updBtns").style.display = decided === "approve" ? "none" : "";
   $("updApprove").disabled = !u.staged;
@@ -198,7 +199,7 @@ function modeText(m) { return m && m.buy && m.sell ? "Buy and sell" : m && m.sel
 function renderSummary() {
   if (!D) return;
   const sell = $("mSell").checked, buy = $("mBuy").checked;
-  const L = D.sellerLimits;
+  const L = (D.configured && S && S.consent) ? S.consent : D.sellerLimits;
   const rows = [];
   const typed = ($("lmsUrl").value || "").trim();
   const detectedUrl = D.lmStudio.url || "";
@@ -225,6 +226,7 @@ async function load() {
   applyNetworkText();
   renderUpdate();
   $("mBuy").checked = !!D.mode.buy; $("mSell").checked = !!D.mode.sell;
+  if (S && S.consent && typeof S.consent.idleOnly === "boolean") $("idleOnly").checked = S.consent.idleOnly;
   $("lmsUrl").value = D.lmStudio.url || "";
   $("capDay").value = D.buyerCaps.dailySpendCapUsd; $("capJob").value = D.buyerCaps.maxJobUsd; $("capAllow").value = D.buyerCaps.allowanceCapUsd;
   $("autoL").style.display = D.autostartSupported ? "" : "none";
@@ -301,6 +303,12 @@ function showDone(r) {
   const hasBuyer = !!(r.wallets && r.wallets.buyer);
   $("oCapBtn").disabled = !hasBuyer;
   $("oDay").disabled = $("oJob").disabled = $("oAllow").disabled = !hasBuyer;
+  const heading = $("doneTitle");
+  if (heading) {
+    heading.tabIndex = -1;
+    if (typeof heading.focus === "function") heading.focus();
+    if (typeof heading.scrollIntoView === "function") heading.scrollIntoView({ block: "start" });
+  }
 }
 function renderDoneAddress(addr) {
   if (!$("doneText") || !addr) return;
