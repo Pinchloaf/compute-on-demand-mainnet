@@ -121,7 +121,7 @@ export function storageDiff(prev, next) {
 const setBit = (bits, b, ok) => (ok ? bits | (1 << b) : bits & ~(1 << b));
 async function withBudget(p, ms, what) {
   let t;
-  const timeout = new Promise((_, rej) => { t = setTimeout(() => rej(Object.assign(new Error(what + " exceeded its time budget (" + Math.round(ms / 1000) + " s)"), { code: "timeout" })), ms); t.unref?.(); });
+  const timeout = new Promise((_, rej) => { t = setTimeout(() => rej(Object.assign(new Error(what + " exceeded its time budget (" + Math.round(ms / 1000) + " s)"), { code: "timeout" })), ms); });
   try { return await Promise.race([Promise.resolve().then(p), timeout]); } finally { clearTimeout(t); }
 }
 

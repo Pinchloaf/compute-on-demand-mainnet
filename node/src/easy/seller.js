@@ -75,10 +75,10 @@ export class Reprober {
 }
 
 /** Wait until LM Studio serves at least one loaded chat model, or maxMs passes, or shouldStop() says so. */
-export async function waitForLmStudio({ probe, maxMs = 120000, everyMs = 10000, shouldStop = () => false, onWait = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
-  const t0 = Date.now();
-  let lastReason = null, slept = 0;
-  const elapsed = () => Math.max(Date.now() - t0, slept);
+export async function waitForLmStudio({ probe, maxMs = 120000, everyMs = 10000, shouldStop = () => false, onWait = () => {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now }) {
+  const t0 = now();
+  let lastReason = null;
+  const elapsed = () => now() - t0;
   for (;;) {
     if (shouldStop()) return { stopped: true };
     if (elapsed() >= maxMs) return { ok: false, timedOut: true, reason: lastReason };
@@ -89,7 +89,6 @@ export async function waitForLmStudio({ probe, maxMs = 120000, everyMs = 10000, 
     onWait(r);
     const wait = Math.min(everyMs, Math.max(0, maxMs - elapsed()));
     await sleep(wait);
-    slept += wait;
   }
 }
 

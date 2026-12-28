@@ -15,9 +15,13 @@ const ANVIL = path.join(os.homedir(), ".foundry/bin/anvil");
 test("RT4-01: libp2p peer-key proof binds the peer id and evicts an unproven squatter", { skip: !fs.existsSync(ANVIL) && "anvil not installed" }, async () => {
   const port = 19100 + Math.floor(Math.random() * 400);
   const anvil = spawn(ANVIL, ["--port", String(port), "--silent"], { stdio: "ignore" });
-  const prov = new ethers.JsonRpcProvider("http://127.0.0.1:" + port);
+  const url = "http://127.0.0.1:" + port;
+  const prov = new ethers.JsonRpcProvider(url, 31337, { staticNetwork: true });
   try {
-    for (let i = 0; i < 50; i++) { try { await prov.getBlockNumber(); break; } catch { await new Promise((r) => setTimeout(r, 200)); } }
+    for (let i = 0; i < 50; i++) {
+      if (await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' }).then((r) => r.ok).catch(() => false)) break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
     const [owner, victim, attacker] = await Promise.all([0, 1, 2].map((i) => prov.getSigner(i)));
     const d = await deployAll(owner, { env: { ...process.env } });
     const reg = new ethers.Contract(d.registry, artifact("ProviderRegistry").abi, owner);

@@ -16,10 +16,11 @@ const GPU = require("./gpu.cjs"); // vendor-neutral GPU discovery (NVIDIA + AMD)
 const R = require("./resources.cjs"); // live free RAM / VRAM (fix-ops-w1)
 
 const APPROVED_IMAGES = {
-  // D-06 (fix-ops-w1): each approved tag runs pinned to its multi-arch index digest (Docker Hub, 2026-12-12), so a moved tag or
+  // D-06 (fix-ops-w1): each approved tag runs pinned to its multi-arch index digest (Docker Hub), so a moved tag or
   // a compromised upstream push is not picked up silently. scripts/security/image-digests.mjs (weekly CI) reports drift;
-  // bump a digest only after reviewing the new image (trivy job in CI).
-  "node:22-bookworm-slim": { gpu: false, digest: "sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070" },
+  // bump a digest only after reviewing the new image (trivy job in CI). Node digest refreshed 2026-12-28 after Debian
+  // security updates; CI then rebuilds docker/node-session.Dockerfile on top of this pin to clear npm CVEs.
+  "node:22-bookworm-slim": { gpu: false, digest: "sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e" },
   "python:3.12-slim": { gpu: false, digest: "sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016" },
   "nvidia/cuda:12.6.3-runtime-ubuntu24.04": { gpu: "nvidia", digest: "sha256:92906d87596d638d35015c6353053121bd299d25943b875763321653884ba924" },
   "rocm/dev-ubuntu-24.04:7.2.4": { gpu: "amd", digest: "sha256:bdc8e61026cbb844ede93d44d2c50055f51ebb2041906b60182bf3bee3139054" }, // AMD ROCm user space (host needs amdgpu + /dev/kfd; see gpu.cjs)

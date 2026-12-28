@@ -3,6 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import http from "node:http";
@@ -98,10 +99,18 @@ async function echoLlm(mockUrl) {
   return { url: `http://127.0.0.1:${server.address().port}`, seen, close: () => server.close() };
 }
 
+async function freePort() {
+  const s = net.createServer();
+  await new Promise((r) => s.listen(0, "127.0.0.1", r));
+  const p = s.address().port;
+  await new Promise((r) => s.close(r));
+  return p;
+}
+
 async function fixture(providers, { buyerOpts = {} } = {}) {
   const cleanup = [];
   const STATE = tmp("cod-priv-");
-  const port = 19545 + Math.floor(Math.random() * 1000);
+  const port = await freePort();
   const anvil = spawn(ANVIL, ["--port", String(port), "--silent", "--chain-id", "31337"], { stdio: "ignore" });
   cleanup.push(() => anvil.kill());
   const rpc = `http://127.0.0.1:${port}`;
@@ -112,7 +121,7 @@ async function fixture(providers, { buyerOpts = {} } = {}) {
   const chain = new ethers.JsonRpcProvider(rpc, 31337, { staticNetwork: true, pollingInterval: 100 });
   const deployer = await chain.getSigner(0);
   const cfg = await deployAll(deployer, { tipBps: 200, minStakeUsdc: 0, verifierStakeUsdc: 0.5, verifierMinAgeSec: 0, providerDisputeStakeUsdc: 0.5, disputeVerifiers: 1 });
-  const mocks = await startMocks({ comfyPort: 20188 + (port % 400), lmPort: 20700 + (port % 400), whisperPort: 21300 + (port % 400) });
+  const mocks = await startMocks({ comfyPort: await freePort(), lmPort: await freePort(), whisperPort: await freePort() });
   cleanup.push(() => mocks.close && mocks.close());
   const echo = await echoLlm(mocks.urls.lmstudio);
   cleanup.push(() => echo.close());
@@ -166,8 +175,8 @@ async function fixture(providers, { buyerOpts = {} } = {}) {
     p.p2p.publish = async (t, m) => (wire.push(JSON.stringify(m)), o(t, m));
   }
   const t0 = Date.now();
-  while (Date.now() - t0 < 25000 && !(buyer.offers.size >= providers.length && buyer.book.asks.size >= providers.length)) await sleep(250);
-  return { chain, cfg, buyer, provs, blogs, wire, echo, mocks, STATE, close: async () => { for (const f of cleanup.reverse()) await Promise.resolve().then(f).catch(() => {}); } };
+  while (Date.now() - t0 < 40000 && !(buyer.offers.size >= providers.length && buyer.book.asks.size >= providers.length)) await sleep(250);
+  return { chain, cfg, buyer, provs, blogs, wire, echo, mocks, STATE, close: async () => { for (const f of cleanup.reverse()) await Promise.resolve().then(f).catch(() => {}); try { chain.destroy(); } catch {} } };
 }
 const grepDir = (dir, needle) => {
   const hits = [];

@@ -23,9 +23,14 @@ test("contract batch on anvil: relay fee bounded by the signed max, gasless job 
   const { ProviderNode } = await import("../src/provider.js");
   const port = 26545 + Math.floor(Math.random() * 1000);
   const anvil = spawn(ANVIL, ["--port", String(port), "--silent"], { stdio: "ignore" });
+  const url = "http://127.0.0.1:" + port;
+  let chain;
   try {
-    const chain = new ethers.JsonRpcProvider("http://127.0.0.1:" + port, undefined, { pollingInterval: 100, cacheTimeout: -1 });
-    for (let i = 0; i < 50; i++) { try { await chain.getBlockNumber(); break; } catch { await new Promise((r) => setTimeout(r, 200)); } }
+    for (let i = 0; i < 50; i++) {
+      if (await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' }).then((r) => r.ok).catch(() => false)) break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    chain = new ethers.JsonRpcProvider(url, 31337, { staticNetwork: true, pollingInterval: 100, cacheTimeout: -1 });
     const dep = await chain.getSigner(0);
     const cfg = { chainId: 31337, ...(await deployAll(dep, { verifierStakeUsdc: 0.5, verifierMinAgeSec: 0, providerDisputeStakeUsdc: 0.5, ratings: null })) };
     const c0 = contracts(cfg, dep);
@@ -123,6 +128,7 @@ test("contract batch on anvil: relay fee bounded by the signed max, gasless job 
     assert.ok((await c0.usdc.balanceOf(cfg.tipRecipient)) > tip0, "the rest of V1's slashed cover went to the tip recipient");
     assert.ok(relayer.stats.byOp["appeals.submitVerdictWithSig"] === 2 && relayer.stats.byOp.openSessionWithSig === 1, "appeal verdicts + session relayed");
   } finally {
+    try { chain && chain.destroy(); } catch {}
     anvil.kill();
   }
 });

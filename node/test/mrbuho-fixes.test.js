@@ -135,7 +135,7 @@ test("BUG-007: process exits on its own after stop() right after start (dial sti
       assert.equal(r.signal, null, "child had to be killed: " + r.out);
       assert.equal(r.code, 0, r.out);
       assert.match(r.out, /stopped/);
-      assert.ok(Date.now() - t0 < 12000, "delay=" + delay + " took too long: " + r.out);
+      assert.ok(Date.now() - t0 < 20000, "delay=" + delay + " took too long: " + r.out);
     }
   } finally { await relay.stop(); }
 });

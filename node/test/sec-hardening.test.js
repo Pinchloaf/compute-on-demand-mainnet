@@ -192,6 +192,7 @@ test("R2-1 job protocol: a stranger's self-signed run / fetch / ack / reveal / v
   p.quoteFor = () => ({ tool: "run_cpu_task", args: ARGS, specHash: SPEC, priceUsd: 0.001 });
   const atk = rnd();
   const from = pid("ATK");
+  const t0 = Date.now();
   for (let i = 0; i < 300; i++) {
     const jobId = String(1000 + i);
     const auth = await signOffer(atk, { v: 1, kind: i % 2 ? "fetch_auth" : "run_auth", jobId, peerId: from, wallet: atk.address, escrow: CFG.escrow, chainId: CFG.chainId, ts: Date.now() });
@@ -199,7 +200,9 @@ test("R2-1 job protocol: a stranger's self-signed run / fetch / ack / reveal / v
     await p.onJob({ type, jobId, tool: "run_cpu_task", args: ARGS, auth }, from).catch(() => {});
     if (i % 10 === 0) await p.onVerify({ type: "evidence", jobId }, from).catch(() => {});
   }
-  assert.ok(rpc <= 40, `EXPLOIT: 330 free requests from one peer made ${rpc} RPC calls (public RPC quota burned; commits / finalizes then fail)`);
+  // Peer bucket is burst 30 + 1/s refill; a slow machine can pick up one extra token while the flood runs.
+  const refill = Math.ceil((Date.now() - t0) / 1000);
+  assert.ok(rpc <= 40 + refill, `EXPLOIT: 330 free requests from one peer made ${rpc} RPC calls (public RPC quota burned; commits / finalizes then fail)`);
 });
 
 // ------------------------------------------------------------------ R2-2 relay sybil / eclipse

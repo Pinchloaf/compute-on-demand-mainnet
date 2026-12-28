@@ -11,9 +11,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { sandboxedForge, DEFAULT_FORGE, DEFAULT_SOLC } from "../../src/gov/sandbox.js";
+import { sandboxedForge, DEFAULT_FORGE, DEFAULT_SOLC, PINNED, toolchainVersions } from "../../src/gov/sandbox.js";
 
-const have = (() => { try { execFileSync("bwrap", ["--version"]); return fs.existsSync(DEFAULT_FORGE) && fs.existsSync(DEFAULT_SOLC); } catch { return false; } })();
+const have = (() => { try { execFileSync("bwrap", ["--version"]); if (!fs.existsSync(DEFAULT_FORGE) || !fs.existsSync(DEFAULT_SOLC)) return false; const v = toolchainVersions(); return v.forge === PINNED.forge && v.solc === PINNED.solc; } catch { return false; } })();
 
 function tree({ solc = "/opt/solc/solc" } = {}) {
   const p = fs.mkdtempSync(path.join(os.tmpdir(), "a2-sbx-"));
