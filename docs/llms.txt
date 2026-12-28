@@ -128,3 +128,8 @@ All 12 are verified on Sourcify (exact match).
 - [Mainnet deployment notes](https://github.com/Pinchloaf/compute-on-demand-mainnet/blob/main/docs/mainnet-deploy.md)
 - [Security audit](https://github.com/Pinchloaf/compute-on-demand-mainnet/blob/main/docs/security-audit.md)
 - OpenClaw OpenAI proxy setup: docs/openclaw.md (`compute-on-demand proxy` on 127.0.0.1:4141)
+- OpenClaw proxy on Base mainnet: needs COD_ALLOW_MAINNET=8453 (set automatically by the reviewed mainnet release); supports llm_chat v1.1 tool calling, libp2p token streaming, sticky host routing, spend caps and automatic refunds of stranded funded jobs
+- Multi-machine model splitting over LAN / Tailscale (llama.cpp RPC): docs/cluster-provider.md
+- Gaming Mode: idle GPU VRAM unload, pause while gaming, parked models stay listed, automatic reload after a cooldown: docs/gpu-provider.md
+- Auto-relay and bootstrap: publicly reachable nodes become circuit-relay v2 relays automatically (--no-auto-relay to opt out); joining uses saved peers, the seed cache, and on-chain ProviderRegistry seeds in parallel with the shipped bootstrap: docs/relay-network.md
+- Relay & Network Health Map: on the computer running a relay, run `npm run hub` and open http://127.0.0.1:8790/relay-health (JSON at /api/v1/relay-health)

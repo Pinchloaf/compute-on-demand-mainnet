@@ -14,9 +14,26 @@ const HEALTH = new Set(["reachable", "recently-seen", "unreachable"]);
 const AUTONAT = new Set(["off", "public", "owner-announced", "not-confirmed"]);
 const AUTORELAY = new Set(["explicit-relay", "off", "opted-out", "active", "standby"]);
 
+// Where a relay on this computer may have written its snapshot, in priority order:
+//   COD_RELAY_HEALTH_FILE (exact file), COD_NODE_HOME (node / relay data dir),
+//   ~/.cod-node (default for `cod-node bootstrap --relay` and `cod-node starter`),
+//   ~/.compute-on-demand/seller or COD_EASY_HOME/seller (the easy installer's background seller, which can auto-relay).
+function healthCandidates(env = process.env) {
+  if (env.COD_RELAY_HEALTH_FILE) return [env.COD_RELAY_HEALTH_FILE];
+  if (env.COD_NODE_HOME) return [path.join(env.COD_NODE_HOME, "relay-health.json")];
+  const homeDir = os.homedir();
+  const easy = env.COD_EASY_HOME || path.join(homeDir, ".compute-on-demand");
+  return [path.join(homeDir, ".cod-node", "relay-health.json"), path.join(easy, "seller", "relay-health.json")];
+}
+// The explicit file / dir when configured; otherwise the most recently written snapshot among the standard locations.
 function healthFile(env = process.env) {
-  if (env.COD_RELAY_HEALTH_FILE) return env.COD_RELAY_HEALTH_FILE;
-  return path.join(env.COD_NODE_HOME || path.join(os.homedir(), ".cod-node"), "relay-health.json");
+  const cands = healthCandidates(env);
+  if (cands.length === 1) return cands[0];
+  let best = null, bestM = -1;
+  for (const f of cands) {
+    try { const st = fs.lstatSync(f); if (st.mtimeMs > bestM) { best = f; bestM = st.mtimeMs; } } catch {}
+  }
+  return best || cands[0];
 }
 const str = (v, n = 120) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, n) : null);
 const int = (v, max = 1e9) => (Number.isFinite(Number(v)) && v !== null && v !== "" ? Math.max(0, Math.min(max, Math.round(Number(v)))) : null);
@@ -80,7 +97,7 @@ function readRelayHealth(env = process.env, opts = {}) {
   const file = healthFile(env);
   const empty = (reason) => ({ available: false, reason, self: null, relays: [], resilience: { level: "unknown", message: reason, reachable: 0, discoveredReachable: 0, known: 0 } });
   let st;
-  try { st = fs.lstatSync(file); } catch { return empty("No relay health snapshot yet: start the local node (it writes relay-health.json in its home)."); }
+  try { st = fs.lstatSync(file); } catch { return empty("No relay health snapshot yet: start the relay or node on this computer (it writes relay-health.json in its data dir, by default ~/.cod-node or the easy installer seller dir)."); }
   if (!st.isFile() || st.size > MAX_FILE) return empty("Relay health snapshot is not a regular file or is too large.");
   try {
     const out = shape(JSON.parse(fs.readFileSync(file, "utf8")), opts);
@@ -158,4 +175,4 @@ load();setInterval(load,5000);
 </script>
 </body></html>`;
 
-module.exports = { readRelayHealth, healthFile, shape, PAGE };
+module.exports = { readRelayHealth, healthFile, healthCandidates, shape, PAGE };

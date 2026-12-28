@@ -70,7 +70,7 @@ test("X-3: log lines from the runtime cannot carry terminal escapes", () => {
   assert.match(fs.readFileSync(new URL("../src/cli.js", import.meta.url), "utf8"), /console\.error\(safeLogText\(m\)\)/);
 });
 
-test("X-5 (a): llm_chat forwards only role/content, model, max_tokens, temperature: no tools, MCP integrations, URLs", async () => {
+test("X-5 (a): llm_chat forwards only chat fields (plus validated v1.1 tools / tool_choice / response_format): no MCP integrations, URLs", async () => {
   let body = null;
   const srv = http.createServer(async (req, res) => {
     let b = ""; for await (const c of req) b += c;
@@ -88,7 +88,9 @@ test("X-5 (a): llm_chat forwards only role/content, model, max_tokens, temperatu
     const config = { backends: { lmstudio: { url: `http://127.0.0.1:${srv.address().port}` } } };
     const caps = { backends: { lmstudio: { models: ["m1"] } } };
     await JOBS.handlers.llm_chat({ ...a, model: "m1" }, { config, caps });
-    assert.deepEqual(Object.keys(body).sort(), ["max_tokens", "messages", "model", "stream", "temperature"]);
+    // llm_chat v1.1 (OpenClaw proxy) forwards the validated tools / tool_choice / response_format fields; integrations, functions, URLs and stream:true are still dropped.
+    assert.deepEqual(Object.keys(body).sort(), ["max_tokens", "messages", "model", "response_format", "stream", "temperature", "tool_choice", "tools"]);
+    for (const k of ["integrations", "functions", "url", "image_url", "name"]) assert.equal(k in body, false, k + " must not be forwarded");
     assert.equal(body.stream, false);
     assert.deepEqual(body.messages, [{ role: "user", content: a.messages[0].content }]);
     await assert.rejects(JOBS.handlers.llm_chat({ messages: [{ role: "tool", content: "x" }], model: "m1" }, { config, caps }), /message shape/);

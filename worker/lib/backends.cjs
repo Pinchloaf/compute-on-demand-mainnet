@@ -181,7 +181,8 @@ async function probeLmStudio(cfg, config) {
     }
     let loadedContext = null; // llama.cpp: n_ctx of one slot (prompt + completion must fit)
     let slots = null; // llama.cpp: parallel decoding slots (total_slots), the backend's real parallelism
-    if (!Object.values(details).some((d) => d.loadedContext)) {
+    // Always read /props: total_slots (parallel slots) is only reported there, even when LM Studio already gave loaded_context_length.
+    {
       try {
         const props = await getJson(base + "/props", 2000, hdr);
         const n = Number(props && props.default_generation_settings && props.default_generation_settings.n_ctx);

@@ -7,11 +7,33 @@ const bytes = (b) => (b > 1e9 ? (b / 1e9).toFixed(2) + " GB" : b > 1e6 ? (b / 1e
 const nLabel = (n, one, many) => `${n} ${Number(n) === 1 ? one : many}`;
 const dur = (s) => { const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60); return (d ? d + "d " : "") + (h ? h + "h " : "") + m + "m " + (s % 60) + "s"; };
 const cellText = (c) => (c instanceof Node ? c.textContent : c == null ? "–" : String(c));
-function table(id, head, rows) {
+// volatile: column indexes that change on their own every poll (e.g. the open-bids countdown). When only those cells
+// changed and the rows (identity, order, every other cell) are the same, update just those cells' text in place so the
+// existing DOM nodes, and any text the user selected in the other cells, stay mounted.
+function table(id, head, rows, { volatile = [] } = {}) {
   const t = $(id);
   const sig = JSON.stringify([head, rows.map((r) => r.map(cellText))]);
   if (t.dataset.sig === sig) return; // identical poll: keep the current selection mounted
+  if (volatile.length && rows.length && t.dataset.stableSig != null) {
+    const stableSig = JSON.stringify([head, rows.map((r) => r.map((c, i) => (volatile.includes(i) ? null : cellText(c))))]);
+    const trs = typeof t.querySelectorAll === "function" ? [...t.querySelectorAll("tr")] : [];
+    if (t.dataset.stableSig === stableSig && trs.length === rows.length + 1) {
+      let ok = true;
+      rows.forEach((row, ri) => {
+        const tds = trs[ri + 1].children;
+        if (!tds || tds.length !== row.length) { ok = false; return; }
+        for (const i of volatile) {
+          const td = tds[i];
+          if (!td || row[i] instanceof Node) { ok = false; return; }
+          const text = cellText(row[i]);
+          if (td.textContent !== text) td.textContent = text;
+        }
+      });
+      if (ok) { t.dataset.sig = sig; return; }
+    }
+  }
   t.dataset.sig = sig;
+  t.dataset.stableSig = volatile.length ? JSON.stringify([head, rows.map((r) => r.map((c, i) => (volatile.includes(i) ? null : cellText(c))))]) : undefined;
   t.replaceChildren();
   const tr = el("tr"); head.forEach((h) => tr.append(el("th", h))); t.append(tr);
   if (!rows.length) { const r = el("tr"); const td = el("td", "none", "mut"); td.colSpan = head.length; r.append(td); t.append(r); return; }
@@ -56,7 +78,7 @@ function render(s) {
   const rows = Object.entries(s.market.stats).filter(([, m]) => m.openBids || m.providersAsking || m.fills24h).map(([t, m]) => [t, m.openBids, m.bestBidRatio != null ? m.bestBidRatio.toFixed(2) + "×" : "–", m.bestAskRatio != null ? m.bestAskRatio.toFixed(2) + "×" : "–", m.providersAsking, m.medianFillRatio != null ? m.medianFillRatio.toFixed(2) + "×" : "–", usd(m.lastFillUsd), `${m.fills1h} / ${m.fills24h}`, usd(m.volume24hUsd), m.recentFills.map((f) => usd(f.priceUsd)).join(", ") || "–"]);
   table("market", ["job type", "open bids", "best bid", "best ask", "asks", "median fill", "last fill", "fills 1h/24h", "volume 24h", "recent fills"], rows);
   table("models", ["kind", "model", "details", "providers", "best ask", "median fill", "fills 24h"], (s.modelsOnline || []).map((m) => [m.kind, m.id, m.kind === "llm" ? [m.paramsB != null ? m.paramsB + "B" : null, m.quant, m.contextLength ? m.contextLength + " ctx" : null, m.tokensPerSec ? m.tokensPerSec + " tok/s" : null].filter(Boolean).join(" · ") : m.kind === "image" ? [m.family, m.maxResolution ? "max " + m.maxResolution + "px" : null, (m.loras || []).length ? "LoRAs: " + m.loras.join(", ") : null].filter(Boolean).join(" · ") : "–", m.providers, m.bestAskRatio != null ? m.bestAskRatio.toFixed(2) + "×" : "–", m.medianFillRatio != null ? m.medianFillRatio.toFixed(2) + "×" : "–", m.fills24h]));
-  table("bids", ["bid", "job type", "max price", "list price", "trusted only", "expires in"], s.market.openBids.map((b) => [short(b.bidId, 4), b.tool, usd(b.maxPriceUsd), usd(b.refUsd), b.trustedOnly ? "yes" : "no", b.expiresInSec + "s"]));
+  table("bids", ["bid", "job type", "max price", "list price", "trusted only", "expires in"], s.market.openBids.map((b) => [short(b.bidId, 4), b.tool, usd(b.maxPriceUsd), usd(b.refUsd), b.trustedOnly ? "yes" : "no", b.expiresInSec + "s"]), { volatile: [5] });
   table("peers", ["peer id", "name", "wallet", "on-chain", "trusted", "reputation", "quality", "capabilities", "models", "link"], s.peers.list.map((p) => [short(p.peerId), p.name || "–", short(p.wallet, 5), yn(p.registered), yn(p.trusted), p.reputation != null ? p.reputation + "%" : "–", p.quality ? (p.quality.ratings ? `${p.quality.stars.toFixed(2)}★ (${p.quality.ratings} ratings, ${p.quality.raters} buyers)` : "unrated") : "–", p.capabilities.map((x) => x.replace("/cod/", "")).join(" ") || "–", (p.models || []).join(", ") || "–", p.relayed ? "relayed" : p.direction || "–"]));
   const n = s.node;
   dl("node", [["peer id", n.peerId], ["uptime", dur(n.uptimeSec)], ["process", `CPU ${n.cpuPct}% · RAM ${n.rssMb} MiB (heap ${n.heapMb} MiB)`], ["system", `load ${n.systemLoad.join(" / ")} · free ${n.systemFreeMemMb} / ${n.systemTotalMemMb} MiB`], ["platform", n.platform], ["share these addresses", n.addrs.join("\n")]]);

@@ -41,7 +41,7 @@ Qwen3.8-27B Q4_K_M (15.65 GiB), llama.cpp b13004, llama-bench pp512 / tg128, PC 
 
 ```json
 "backends": { "lmstudio": { "enabled": true, "url": "http://127.0.0.1:8082", "defaultModel": "cluster-model",
-  "cluster": { "enabled": true, "workers": ["192.168.137.248:50052"], "label": "PC + Z640", "expectedTokensPerSec": 7,
+  "cluster": { "enabled": true, "workers": ["192.168.137.248:50052"], "label": "front PC + worker PC", "expectedTokensPerSec": 7,
   "jobTimeLimitSec": 120, "expectedPromptTokensPerSec": 40 } } }
 ```
 

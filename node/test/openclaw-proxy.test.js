@@ -125,13 +125,27 @@ test("Proxy security: mainnet guard, loopback-only enforcement, bearer auth, Hos
     runJob: async () => ({}),
   };
 
-  // 1. Mainnet refused unless COD_PROXY_ALLOW_MAINNET=1
+  // 1. Base mainnet refused unless COD_ALLOW_MAINNET=8453; allowed with it
   assert.throws(
     () => createOpenAiProxy({ buyer: mockBuyer, chainId: 8453, env: {} }),
-    (e) => e.code === "mainnet_refused"
+    (e) => e.code === "mainnet_refused" && /COD_ALLOW_MAINNET=8453/.test(e.message)
   );
-  const allowedMainnet = createOpenAiProxy({ buyer: mockBuyer, chainId: 8453, env: { COD_PROXY_ALLOW_MAINNET: "1" } });
+  for (const bad of [{ COD_ALLOW_MAINNET: "1" }, { COD_PROXY_ALLOW_MAINNET: "1" }, { COD_ALLOW_MAINNET: "true" }]) {
+    assert.throws(
+      () => createOpenAiProxy({ buyer: mockBuyer, chainId: 8453, env: bad }),
+      (e) => e.code === "mainnet_refused",
+      `must refuse with ${JSON.stringify(bad)}`
+    );
+  }
+  const allowedMainnet = createOpenAiProxy({ buyer: mockBuyer, chainId: 8453, env: { COD_ALLOW_MAINNET: "8453" } });
   assert.ok(allowedMainnet);
+  // other mainnets stay refused even with the Base opt-in
+  for (const other of [1, 10, 42161, 137]) {
+    assert.throws(
+      () => createOpenAiProxy({ buyer: mockBuyer, chainId: other, env: { COD_ALLOW_MAINNET: "8453" } }),
+      (e) => e.code === "mainnet_refused"
+    );
+  }
 
   // 2. Non-loopback refused without allowLan
   assert.throws(

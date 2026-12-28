@@ -2,7 +2,7 @@
 
 Compute on Demand includes a local OpenAI-compatible HTTP proxy (`compute-on-demand proxy`) so **OpenClaw** (and any OpenAI-compatible agent framework) can run **completely** off rented GPUs on the Compute on Demand peer-to-peer network — no API keys or central accounts required.
 
-> **Testnet first:** The proxy refuses to start on Base mainnet (chain `8453`) unless `COD_PROXY_ALLOW_MAINNET=1` is explicitly set. Test on **Base Sepolia (chain `84532`)** first.
+> **Mainnet gate:** On Base mainnet (chain `8453`, real USDC) the proxy starts only when `COD_ALLOW_MAINNET=8453` is set, the same opt-in the rest of the node uses. The reviewed mainnet release sets it itself. Without it the proxy refuses to start and prints a message saying to set `COD_ALLOW_MAINNET=8453`. Other mainnet chains are always refused. All other protections stay on in every case: loopback-only binding, the bearer token, `Host` / `Origin` checks, spend caps and the automatic refund ledger.
 
 ## 1. Start the local proxy
 
@@ -74,3 +74,8 @@ Print this snippet anytime with `compute-on-demand proxy --openclaw-config`:
 - `--min-params 7` — minimum model size (in billions of parameters) for tool-calling turns
 - `--show-token` — print the bearer token from `~/.compute-on-demand/proxy-token`
 - `--openclaw-config` — print the `openclaw.json` snippet and `openclaw onboard` command
+
+## 4. Refunds and small jobs
+
+- A job that was funded but then refused by the provider, or that failed after funding, is written to `proxy-jobs.json` next to the spend ledger and refunded automatically once its escrow deadline passes.
+- If the only providers that answer a small job have no dispute deposit, the proxy buys it as non-disputable on the first try instead of leaving it unfilled.

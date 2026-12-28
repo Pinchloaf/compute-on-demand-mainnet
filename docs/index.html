@@ -273,6 +273,34 @@
       </div>
     </section>
 
+    <section id="new" aria-labelledby="new-h">
+      <div class="wrap">
+        <h2 id="new-h">New features</h2>
+        <div class="grid">
+          <div class="card">
+            <h3>OpenClaw and OpenAI-compatible proxy</h3>
+            <p><code>compute-on-demand proxy</code> runs a local OpenAI-compatible endpoint on 127.0.0.1, with tool calling, token streaming, sticky provider routing, spend caps and automatic refunds of stranded funded jobs.</p>
+          </div>
+          <div class="card">
+            <h3>Multi-machine model splitting</h3>
+            <p>Split one large LLM across several computers on a LAN or Tailscale network with llama.cpp RPC.</p>
+          </div>
+          <div class="card">
+            <h3>Gaming Mode</h3>
+            <p>Frees GPU memory when idle, pauses selling while a game runs, keeps parked models listed, and reloads models automatically after a cooldown.</p>
+          </div>
+          <div class="card">
+            <h3>Auto-relay and self-sustaining bootstrap</h3>
+            <p>Publicly reachable nodes relay for others automatically. Nodes join through saved peers, cached seeds and on-chain ProviderRegistry seeds as well as the shipped bootstrap.</p>
+          </div>
+          <div class="card">
+            <h3>Relay &amp; Network Health Map</h3>
+            <p>Anyone running a relay can run <code>npm run hub</code> on that computer and open <code>http://127.0.0.1:8790/relay-health</code>.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section id="contracts" aria-labelledby="contracts-h">
       <div class="wrap">
         <h2 id="contracts-h">Base mainnet verified contracts</h2>

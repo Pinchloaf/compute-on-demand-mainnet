@@ -90,3 +90,29 @@ test("relay health endpoint: missing, corrupt, oversized or symlinked snapshot -
   old.generatedAt = new Date(Date.now() - 3600e3).toISOString();
   assert.equal(RH.shape(old).stale, true);
 });
+
+test("relay health: hub finds the snapshot of any relay in the standard locations (node home or easy-installer seller dir)", async () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "cod-rh-home-"));
+  const nodeFile = path.join(fakeHome, ".cod-node", "relay-health.json");
+  const sellerFile = path.join(fakeHome, ".compute-on-demand", "seller", "relay-health.json");
+  const env = { COD_RELAY_HEALTH_FILE: "", COD_NODE_HOME: "", COD_EASY_HOME: "" };
+  const realHomedir = os.homedir;
+  os.homedir = () => fakeHome;
+  try {
+    assert.deepEqual(RH.healthCandidates(env), [nodeFile, sellerFile]);
+    assert.equal(RH.readRelayHealth(env).available, false, "nothing written yet");
+    fs.mkdirSync(path.dirname(sellerFile), { recursive: true });
+    fs.writeFileSync(sellerFile, JSON.stringify(snapshot()));
+    assert.equal(RH.healthFile(env), sellerFile, "easy-installer seller snapshot found");
+    assert.equal(RH.readRelayHealth(env).available, true);
+    fs.mkdirSync(path.dirname(nodeFile), { recursive: true });
+    fs.writeFileSync(nodeFile, JSON.stringify(snapshot()));
+    const old = new Date(Date.now() - 600e3);
+    fs.utimesSync(sellerFile, old, old);
+    assert.equal(RH.healthFile(env), nodeFile, "most recently written snapshot wins");
+    assert.equal(RH.healthFile({ ...env, COD_NODE_HOME: path.dirname(sellerFile) }), sellerFile, "explicit COD_NODE_HOME wins");
+  } finally {
+    os.homedir = realHomedir;
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});

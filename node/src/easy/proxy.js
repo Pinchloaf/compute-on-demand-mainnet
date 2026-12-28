@@ -356,9 +356,16 @@ export function createOpenAiProxy({
 } = {}) {
   if (!buyer) throw new Error("createOpenAiProxy requires a buyer instance");
   const cid = Number(chainId ?? (buyer.cfg && buyer.cfg.chainId) ?? 0);
-  if (MAINNET_CHAIN_IDS.has(cid) && env.COD_PROXY_ALLOW_MAINNET !== "1") {
+  // Mainnet gate, same rule as the rest of the node (chain.js assertSafeChain): Base mainnet (8453) only with the
+  // explicit opt-in COD_ALLOW_MAINNET=8453. The reviewed mainnet release sets that itself (easy/paths.js network()).
+  // Every other mainnet chain stays refused.
+  if (MAINNET_CHAIN_IDS.has(cid) && !(cid === 8453 && String(env.COD_ALLOW_MAINNET || "") === "8453")) {
     throw Object.assign(
-      new Error(`Refusing to start OpenClaw proxy on mainnet chain ${cid} without COD_PROXY_ALLOW_MAINNET=1 (test on Base Sepolia 84532 first)`),
+      new Error(
+        cid === 8453
+          ? "Refusing to start OpenClaw proxy on Base mainnet (chain 8453): set COD_ALLOW_MAINNET=8453 to use real USDC (or use the reviewed mainnet release)"
+          : `Refusing to start OpenClaw proxy on mainnet chain ${cid}: only Base mainnet (8453) is supported, with COD_ALLOW_MAINNET=8453`
+      ),
       { code: "mainnet_refused" }
     );
   }
