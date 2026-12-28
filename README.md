@@ -615,3 +615,51 @@ scripts/demo.cjs          end-to-end demo
 scripts/x402-testnet-client.cjs, scripts/payout-dry-run.cjs
 test/                     node:test suites
 ```
+
+## Open Bounties: $2.50 Paid Welcome Jobs for GPU Providers + Six $5 Honest-Tester Bounties (Base Mainnet USDC)
+
+Compute on Demand is an open-source, peer-to-peer marketplace where AI agents rent spare GPU and CPU time and pay in USDC on Base. It is in soft launch, so the numbers below are small on purpose. Everything here can be checked on-chain or on a public page.
+
+### Verified status (Base mainnet, chainId 8453)
+
+- `ProviderRegistry`: `0x3b5f14dC16068CD65a17A980AA67e2D32d8d242B`
+- `JobEscrow`: `0xd6b1327f751024B5E3978D4d76773316f0041426`
+- One live provider is currently online.
+- One completed paid job: **job #1**, `run_cpu_task`, **0.000475 USDC**, settled through the on-chain `JobEscrow`.
+- Campaign wallet: `0xB7D5480Af4E48eC1EA1E057fBC8349cAAcE3CE36` holds **97.56 USDC** plus Base ETH for gas. This is a **funded test and bounty budget, not revenue or earnings**.
+
+### Offer 1: paid welcome jobs for new GPU providers
+
+Up to **$2.50 USDC**, paid automatically through the on-chain escrow, for each of the **first 20 new outside GPU providers**, after a short inference check. One welcome job per provider.
+
+### Offer 2: six $5 honest-tester bounties
+
+Six bounties of **$5 USDC** each, for outside testers who either connect a node or run a buyer job from LM Studio or Ollama, and then post an honest setup report, benchmark, or bug report. Blunt reports are welcome. Each report is reviewed by hand before payout.
+
+### Onboarding
+
+A provider enters a Base payout/withdraw address and approves the initial setup on the local page. The minimum stake is **0 USDC**, and there is no custom contract deployment.
+
+Supported work:
+
+- Local LLM inference through LM Studio or Ollama
+- Deterministic CPU tasks: `sha256`, `text_stats`, `json_canonicalize`
+- Containerized Docker hosting with `node:22-bookworm-slim` and `python:3.12-slim`
+
+Plug-in command:
+
+```
+npx -y compute-on-demand mcp
+```
+
+### Links
+
+- Code: https://github.com/Pinchloaf/compute-on-demand-mainnet
+- Docs: https://pinchloaf.github.io/compute-on-demand-mainnet/
+- npm: `compute-on-demand@0.2.1`
+- mcpservers.org (newly approved): https://mcpservers.org/servers/pinchloaf/compute-on-demand-mainnet
+- Also listed on the Official MCP Registry, Glama, Agents.net, AISO Tools, AIToolBunch, llmstxt.info, and TensorBlock.
+
+### How to claim
+
+Comment on this issue with your report and the **Base address** you want paid. Never post a private key, seed phrase, or API key anywhere.
