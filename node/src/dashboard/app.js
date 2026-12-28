@@ -5,13 +5,25 @@ const short = (s, n = 6) => (s && s.length > 2 * n + 1 ? s.slice(0, n) + "…" +
 const usd = (v, d = 6) => (v == null ? "–" : "$" + Number(v).toFixed(d).replace(/0+$/, "").replace(/\.$/, ".00"));
 const bytes = (b) => (b > 1e9 ? (b / 1e9).toFixed(2) + " GB" : b > 1e6 ? (b / 1e6).toFixed(2) + " MB" : b > 1e3 ? (b / 1e3).toFixed(1) + " kB" : (b || 0) + " B");
 const dur = (s) => { const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60); return (d ? d + "d " : "") + (h ? h + "h " : "") + m + "m " + (s % 60) + "s"; };
+const cellText = (c) => (c instanceof Node ? c.textContent : c == null ? "–" : String(c));
 function table(id, head, rows) {
-  const t = $(id); t.replaceChildren();
+  const t = $(id);
+  const sig = JSON.stringify([head, rows.map((r) => r.map(cellText))]);
+  if (t.dataset.sig === sig) return; // identical poll: keep the current selection mounted
+  t.dataset.sig = sig;
+  t.replaceChildren();
   const tr = el("tr"); head.forEach((h) => tr.append(el("th", h))); t.append(tr);
   if (!rows.length) { const r = el("tr"); const td = el("td", "none", "mut"); td.colSpan = head.length; r.append(td); t.append(r); return; }
   for (const row of rows) { const r = el("tr"); row.forEach((c) => r.append(c instanceof Node ? (() => { const td = el("td"); td.append(c); return td; })() : el("td", c))); t.append(r); }
 }
-function dl(id, pairs) { const d = $(id); d.replaceChildren(); for (const [k, v] of pairs) { d.append(el("dt", k)); const dd = el("dd"); v instanceof Node ? dd.append(v) : (dd.textContent = v == null ? "–" : String(v)); d.append(dd); } }
+function dl(id, pairs) {
+  const d = $(id);
+  const sig = JSON.stringify(pairs.map(([k, v]) => [k, cellText(v)]));
+  if (d.dataset.sig === sig) return;
+  d.dataset.sig = sig;
+  d.replaceChildren();
+  for (const [k, v] of pairs) { d.append(el("dt", k)); const dd = el("dd"); v instanceof Node ? dd.append(v) : (dd.textContent = v == null ? "–" : String(v)); d.append(dd); }
+}
 const yn = (v) => (v == null ? el("span", "?", "mut") : el("span", v ? "yes" : "no", v ? "yes" : "no"));
 function render(s) {
   const st = $("status");

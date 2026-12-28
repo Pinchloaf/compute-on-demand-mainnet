@@ -61,6 +61,7 @@ export function normalizeSpec(a = {}) {
     pieces: pieces.map((p, i) => {
       if (!p || typeof p.tool !== "string" || !p.tool) throw err(`piece ${i}: tool is required`, "bad_batch");
       const rep = p.replicate != null ? num(p.replicate, replicate, 1, BATCH.maxReplicate) : replicate;
+      if (p.max_price_usd != null && !(Number(p.max_price_usd) > 0)) throw err(`piece ${i}: max_price_usd must be > 0`, "bad_batch");
       return { tool: p.tool, args: p.args && typeof p.args === "object" ? p.args : {}, want: p.want || {}, replicate: rep, maxPerPieceUsd: p.max_price_usd != null ? Number(p.max_price_usd) : null };
     }),
   };
@@ -295,6 +296,7 @@ export class BatchRunner {
   async #bidBudget(rec, p, s) {
     const b = this.buyer;
     for (let waited = 0; ; waited += 1000) {
+      if (rec.cancelRequested) return null;
       const avail = r6(rec.spec.budgetUsd - this.#spent(rec) - this.#reserved(rec));
       const cap = p.maxPerPieceUsd ?? rec.spec.maxPerPieceUsd ?? r6(b.book.quote(p.tool, p.args, { trustedOnly: rec.spec.trustedOnly }).suggestedUsd * 1.5);
       if (avail > 0 && (avail >= cap || this.#reserved(rec) === 0 || waited > 30000)) {
@@ -329,6 +331,7 @@ export class BatchRunner {
         out = await this.#resumeAttempt(rec, p, att);
       } else {
         att = await this.#bidBudget(rec, p, s);
+        if (rec.cancelRequested) { s.status = "cancelled"; return; }
         if (!att) { s.status = "failed"; s.reason = "budget_exhausted"; this.#event(rec, `piece ${p.index}.${s.r}: budget exhausted`); return; }
         this.#save(rec);
         out = await this.#attempt(rec, p, s, att, att.bidMaxUsd);
@@ -400,7 +403,7 @@ export class BatchRunner {
         const empty = isEmptyResult(f.result);
         if (j.status === "Paid") return { status: empty ? "Committed" : "Paid", jobId: att.jobId, result: f.result, resultHash: f.resultHash, warning: empty ? "empty_result" : undefined, provider: { wallet: att.wallet } };
         if (empty) return { status: "Committed", warning: "empty_result", jobId: att.jobId, result: f.result };
-        return this.buyer.deliver(att.peer, { ...att.quote, deadlineSec: 600 }, att.jobId, { release: rec.spec.release && p.replicate === 1, deadline: att.deadline, resume: true });
+        return await this.buyer.deliver(att.peer, { ...att.quote, deadlineSec: 600 }, att.jobId, { release: rec.spec.release && p.replicate === 1, deadline: att.deadline, resume: true });
       }
       if (j.status === "Challenged" || j.status === "Resolved") return { status: "Challenged", jobId: att.jobId, reason: "was in dispute when the buyer restarted" };
       return await this.buyer.deliver(att.peer, { ...att.quote, deadlineSec: 600 }, att.jobId, { release: rec.spec.release && p.replicate === 1, deadline: att.deadline, resume: true });

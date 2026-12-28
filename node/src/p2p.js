@@ -399,7 +399,8 @@ export function relayDataLimitMb(v = process.env.COD_RELAY_DATA_MB) {
   return mb;
 }
 export const RELAY_DATA_LIMIT = BigInt(Math.floor(relayDataLimitMb() * 1024 * 1024));
-export const RELAY_DURATION_LIMIT_MS = Number(process.env.COD_RELAY_MINUTES || 60) * 60e3;
+const relayMinutes = Number(process.env.COD_RELAY_MINUTES);
+export const RELAY_DURATION_LIMIT_MS = (Number.isFinite(relayMinutes) && relayMinutes > 0 ? relayMinutes : 60) * 60e3;
 export function isPrivateIPv4(ip) {
   const p = String(ip).split(".").map(Number);
   if (p.length !== 4 || p.some((x) => !Number.isInteger(x) || x < 0 || x > 255)) return true;

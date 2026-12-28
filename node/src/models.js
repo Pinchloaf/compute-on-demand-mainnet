@@ -119,7 +119,9 @@ export function unmet(m, want = {}) {
   if (!m) return "no model";
   if (want.model && m.id !== want.model) {
     // An explicit filename keeps its extension; slug matching is only for discovery ids.
-    if (FILE_EXT.test(want.model) || FILE_EXT.test(m.id) || slug(m.id) !== slug(want.model)) return `model ${m.id} != ${want.model}`;
+    const wantSlug = slug(want.model), gotSlug = slug(m.id);
+    // Empty slugs (non-Latin ids) must not compare equal; exact ids already matched above.
+    if (FILE_EXT.test(want.model) || FILE_EXT.test(m.id) || !wantSlug || !gotSlug || gotSlug !== wantSlug) return `model ${m.id} != ${want.model}`;
   }
   if (want.family && String(m.family || "").toLowerCase() !== want.family) return `family ${m.family} != ${want.family}`;
   if (want.quant && String(m.quant || "").toUpperCase() !== want.quant) return `quant ${m.quant} != ${want.quant}`;

@@ -252,7 +252,12 @@ class Comfy {
     try {
       for (;;) {
         if (signal && signal.aborted) throw Error("time limit reached");
-        const h = await getJson(`${this.base}/history/${id}`);
+        let h, lastErr;
+        for (let i = 0; i < 3; i++) {
+          try { h = await getJson(`${this.base}/history/${id}`); lastErr = null; break; }
+          catch (e) { lastErr = e; await new Promise((res) => setTimeout(res, 200)); }
+        }
+        if (lastErr) throw lastErr;
         const entry = h[id];
         if (entry) {
           if (entry.status && entry.status.status_str === "error") throw Error("ComfyUI execution error");
@@ -274,7 +279,8 @@ class Comfy {
       fetch(this.base + "/queue", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ delete: [id] }) }).catch(() => {});
       // R2-6: /interrupt stops whatever ComfyUI is executing - possibly the owner's own generation while ours was still
       // queued. Interrupt only when our prompt is the running one (prompt_id body: newer ComfyUI scopes it too).
-      if (signal && signal.aborted) this.interruptIfRunning(id).catch(() => {});
+      // Also run this after a terminal history-read failure so a running prompt is not left behind.
+      this.interruptIfRunning(id).catch(() => {});
       throw e;
     }
   }

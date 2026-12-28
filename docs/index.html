@@ -77,7 +77,8 @@
       --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     }
     * { box-sizing: border-box; }
-    html { scroll-behavior: smooth; }
+    html { scroll-behavior: smooth; scroll-padding-top: var(--header-h, 10rem); }
+    section[id] { scroll-margin-top: var(--header-h, 10rem); }
     body {
       margin: 0;
       background: var(--bg);
@@ -324,6 +325,12 @@
   </footer>
 
   <script>
+    (function () {
+      var header = document.querySelector("header.site");
+      var setPad = function () { if (header) document.documentElement.style.setProperty("--header-h", (header.offsetHeight + 8) + "px"); };
+      setPad();
+      window.addEventListener("resize", setPad);
+    })();
     document.querySelectorAll(".copy").forEach(function (btn) {
       var orig = btn.textContent;
       var timer = null;
@@ -334,6 +341,10 @@
           btn.textContent = "Copied";
           if (timer) clearTimeout(timer);
           timer = setTimeout(function () { btn.textContent = orig; timer = null; }, 1500);
+        }).catch(function () {
+          btn.textContent = "Select and copy";
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(function () { btn.textContent = orig; timer = null; }, 2500);
         });
       });
     });

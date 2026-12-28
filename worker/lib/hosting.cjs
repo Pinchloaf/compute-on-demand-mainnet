@@ -563,12 +563,12 @@ class HostingManager {
     for (const c of found) {
       if (this.sessions.has(c.id)) continue; // started by this process meanwhile
       const lease = leases[c.id];
-      const deadline = lease ? lease.deadline : null;
-      if (!on || !lease || c.volumeOnly || Date.now() > deadline + 60000) {
+      const deadline = lease && Number.isFinite(Number(lease.deadline)) ? Number(lease.deadline) : null;
+      if (!on || !lease || deadline == null || c.volumeOnly || Date.now() > deadline + 60000) {
         await this.runtime.stop(c.id).catch(() => {});
         this.#saveLease(c.id, null);
         wiped.push(c.id);
-        this.log(`[hosting] reconcile: wiped ${c.id} (${!on ? "hosting off" : !lease ? "no lease" : c.volumeOnly ? "orphaned volume" : "lease expired"})`);
+        this.log(`[hosting] reconcile: wiped ${c.id} (${!on ? "hosting off" : !lease ? "no lease" : deadline == null ? "invalid lease deadline" : c.volumeOnly ? "orphaned volume" : "lease expired"})`);
       } else {
         this.sessions.set(c.id, { spec: lease.spec, startedAt: lease.startedAt, deadline, args: [], adopted: true });
         adopted.push(c.id);

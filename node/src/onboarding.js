@@ -92,7 +92,7 @@ export async function startEarning({ env, wallet, chain, cfg, p2p, home, relayer
 export async function earningsSummary(chain, cfg, address, { fromBlock = cfg.deployBlock || 0 } = {}) {
   const { escrow: e, usdc, registry, reputation } = contracts(cfg, chain);
   const q = (f) => logs(e, f, fromBlock, "latest");
-  const [asProvider, asBuyer, paid, resolved, sOpen, sClaim, assigned] = await Promise.all([q(e.filters.JobCreated(null, null, address)), q(e.filters.JobCreated(null, address)), q(e.filters.JobPaid()), q(e.filters.JobResolved()), q(e.filters.SessionOpened(null, null, address)), q(e.filters.SessionClaimed()), q(e.filters.Verdict(null, address))]);
+  const [asProvider, asBuyer, paid, resolved, sOpen, sOpenBuyer, sClaim, assigned] = await Promise.all([q(e.filters.JobCreated(null, null, address)), q(e.filters.JobCreated(null, address)), q(e.filters.JobPaid()), q(e.filters.JobResolved()), q(e.filters.SessionOpened(null, null, address)), q(e.filters.SessionOpened(null, address)), q(e.filters.SessionClaimed()), q(e.filters.Verdict(null, address))]);
   const mine = new Set(asProvider.map((x) => x.args.id.toString()));
   const myV = new Set(assigned.map((x) => x.args.id.toString()));
   const mySess = new Set(sOpen.map((x) => x.args.id.toString()));
@@ -104,7 +104,7 @@ export async function earningsSummary(chain, cfg, address, { fromBlock = cfg.dep
     if (myV.has(id)) verifierUsd += usd(r.args.toVerifier);
   }
   for (const c of sClaim) if (mySess.has(c.args.id.toString())) (hostingUsd += usd(c.args.toProvider)), (tips += usd(c.args.tip)), sessions++;
-  const spent = asBuyer.reduce((a, x) => a + usd(x.args.amount), 0);
+  const spent = asBuyer.reduce((a, x) => a + usd(x.args.amount), 0) + sOpenBuyer.reduce((a, x) => a + usd(x.args.hold), 0);
   const r6 = (x) => Math.round(x * 1e6) / 1e6;
   const [bal, eth, p, rep] = await Promise.all([retryRead(() => usdc.balanceOf(address)), chain.getBalance(address), retryRead(() => registry.getProvider(address)), retryRead(() => reputation.reps(address))]);
   const earned = jobsUsd + hostingUsd + verifierUsd;

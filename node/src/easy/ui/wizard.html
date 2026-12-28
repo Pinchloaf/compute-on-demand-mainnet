@@ -20,7 +20,7 @@
   button:disabled { opacity:.5; cursor: default; }
   .msg { margin-top:12px; padding:10px 12px; border-radius:8px; display:none; white-space:pre-wrap; }
   .msg.err { display:block; background: #3a1d1d; color: #ffb4b4; } .msg.ok { display:block; background:#173323; color:#b8f0cc; } .msg.info { display:block; background:#1c2433; color:#c9d8f5; }
-  table { width:100%; border-collapse: collapse; margin-top: 8px; font-size: 14px; } td { padding: 6px 4px; border-bottom: 1px solid var(--line); vertical-align: top; } td:first-child { color: var(--mute); width: 42%; }
+  table { width:100%; border-collapse: collapse; margin-top: 8px; font-size: 14px; table-layout: fixed; } td { padding: 6px 4px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; word-break: break-word; } td:first-child { color: var(--mute); width: 42%; }
   code, .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; word-break: break-all; }
   .small { font-size:13px; color: var(--mute); } a { color: #8fb5ff; }
   details { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 12px; }
@@ -185,7 +185,8 @@ function renderSummary() {
   else if (D.lmStudio.detected) lmsCell = (D.lmStudio.ok ? "found at " : "reachable at ") + esc(detectedUrl || typed) + (D.lmStudio.models.length ? " (loaded: " + D.lmStudio.models.map(esc).join(", ") + ")" : D.lmStudio.authRequired ? " (asks for an API token: add it under Customize / Advanced)" : D.lmStudio.hint ? " (" + esc(D.lmStudio.hint) + ")" : " (no chat model loaded)");
   else lmsCell = "not found" + (sell ? " (selling waits until its server runs)" : "") + (D.lmStudio.hint ? " — " + esc(D.lmStudio.hint) : "");
   rows.push(["LM Studio", lmsCell]);
-  rows.push(["Mode", esc(modeText({ buy, sell })) + (D.modeAuto && !D.configured ? ' <span class="small">(automatic: buy and sell when LM Studio is running, otherwise buy only)</span>' : "")]);
+  const autoMode = D.modeAuto && !D.configured && !!D.mode && buy === !!D.mode.buy && sell === !!D.mode.sell;
+  rows.push(["Mode", esc(modeText({ buy, sell })) + (autoMode ? ' <span class="small">(automatic: buy and sell when LM Studio is running, otherwise buy only)</span>' : "")]);
   if (buy) rows.push(["Your chat can spend", "up to $" + esc($("capDay").value || c.dailySpendCapUsd) + " per day, $" + esc($("capJob").value || c.maxJobUsd) + " per job, $" + esc($("capAllow").value || c.allowanceCapUsd) + " approved for escrow (" + (isMainnet() ? "real USDC" : "test USDC") + ")"]);
   if (sell) rows.push(["Selling", esc((L.allowedJobTypes || []).join(" + ")) + ", at most " + esc(L.maxConcurrentJobs) + " job at a time, " + esc(L.maxJobsPerDay) + " jobs per day, lowest price " + esc(L.minAskRatio) + "x list price"]);
   rows.push(["Network", isMainnet() ? "Base mainnet (real USDC and Base ETH)" : "Base Sepolia test network only"]);
