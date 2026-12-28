@@ -28,8 +28,17 @@ export function paramsB(id) {
   const s = String(id).toLowerCase();
   const moe = s.match(/(\d+)x(\d+(?:\.\d+)?)b\b/);
   if (moe) return Number(moe[1]) * Number(moe[2]);
-  const m = s.match(/(?:^|[-_ .])(\d+(?:\.\d+)?)b(?:\b|[-_])/);
+  // chenyiheng162-byte (BUG-008): Ollama ids separate the tag with ':' (qwen2.5:0.5b), and a '.' between two digits is a
+  // version separator (qwen2.5), not a size prefix. So ':' is a prefix, and '.' only counts when no digit precedes it.
+  const m = s.match(/(?:^|[-_ :]|(?<!\d)\.)(\d+(?:\.\d+)?)b(?:\b|[-_:])/);
   return m ? Number(m[1]) : null;
+}
+/** Ollama details.parameter_size ("0.5B", "1.7B", "8B", "360M") -> billions of parameters, or null. */
+export function paramsFromSize(ps) {
+  const m = /^\s*(\d+(?:\.\d+)?)\s*([bm])\s*$/i.exec(String(ps ?? ""));
+  if (!m) return null;
+  const n = Number(m[1]);
+  return m[2].toLowerCase() === "m" ? Math.round(n) / 1000 : n;
 }
 const quantFromId = (id) => (String(id).match(/\b(q\d(?:_[a-z0-9]+)*|f16|fp16|bf16|int4|int8|awq|gptq)\b/i) || [])[1]?.toUpperCase() || null;
 export function imageFamily(id) {
@@ -53,7 +62,7 @@ export function modelCatalog(backends = {}, config = {}, perf = {}) {
   if (lm.ok) {
     for (const id of only("lmstudio", lm.models || [])) {
       const d = (lm.details || {})[id] || {};
-      out.llm.push({ id, family: llmFamily(id, d.arch), paramsB: paramsB(id), quant: d.quant || quantFromId(id), contextLength: d.contextLength || null, tokensPerSec: perf[id] != null ? Math.round(perf[id] * 10) / 10 : null });
+      out.llm.push({ id, family: llmFamily(id, d.arch), paramsB: paramsFromSize(d.parameterSize) ?? paramsB(id), quant: d.quant || quantFromId(id), contextLength: d.contextLength || null, tokensPerSec: perf[id] != null ? Math.round(perf[id] * 10) / 10 : null });
     }
   }
   const cf = backends.comfyui || {};

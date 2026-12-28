@@ -1,6 +1,6 @@
 {
   "name": "compute-on-demand",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Compute on Demand MCP server for LM Studio: buy GPU/CPU compute from other PCs and sell this PC's LM Studio models, paid in USDC through on-chain escrow.",
   "license": "MIT",
   "mcpName": "io.github.Pinchloaf/compute-on-demand",

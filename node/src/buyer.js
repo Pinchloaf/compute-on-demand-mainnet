@@ -29,6 +29,9 @@ const JOB_DEADLINE_MAX_SEC = 3600; // funds of a no-show provider come back with
  * left ("deadline too close", escrow left Funded) or createJob reverted ("deadline"). The wall-clock lead is capped at 1 h so
  * a badly skewed PC clock cannot push deadlines far out (the contract allows up to 30 days; L-8 warns about skew).
  */
+/** Availability readings are re-announced about every 10 s; older than this (3 missed announcements) = stale. */
+export const AVAIL_FRESH_MS = Number(process.env.COD_AVAIL_FRESH_MS) > 0 ? Number(process.env.COD_AVAIL_FRESH_MS) : 35000;
+
 export function deadlineBase(chainSec, wallSec = Math.floor(Date.now() / 1000)) {
   return chainSec + Math.min(3600, Math.max(0, wallSec - chainSec));
 }
@@ -195,6 +198,15 @@ export class Buyer {
     this.quality = new QualityBook(); // enabled in start() when the network has a ratings contract
     this.offers = new Map(); // peerId -> latest verified offer
     this.avail = new Map();
+    this.availSeenAt = new Map(); // peerId -> local time the stored availability reading arrived
+    this.offerUpdates = 0; // accepted offer announcements (updates), as opposed to distinct publishers
+    // VC9Cool (BUG-010): peers that were connected and then disconnected; their last load reading is "last_seen", not live.
+    // (Offers relayed through gossip from peers we never connected to directly are judged by age only.)
+    this.lostPeers = new Set();
+    try {
+      p2p.node.addEventListener("peer:connect", (e) => this.lostPeers.delete(e.detail.toString()));
+      p2p.node.addEventListener("peer:disconnect", (e) => this.lostPeers.add(e.detail.toString()));
+    } catch {}
     this.sessions = new Map();
     this.jobs = new Map();
     // Fills on gossip only count toward prices once they match a real escrow on-chain.
@@ -211,8 +223,19 @@ export class Buyer {
       if (!o || o.peerId !== from || !verifyOfferSig(o) || Date.now() - o.ts > 5 * 60000 || o.chainId !== this.cfg.chainId) return;
       if (o.kind === "offer" || o.kind === "avail") o = cleanOffer(o); // audit t346 #11: signed, but the fields are peer-written
       if (!o) return;
-      if (o.kind === "offer") this.offers.set(o.peerId, { ...o, name: cleanLabel(o.name) }); // a peer-chosen name ends up in the agent's context
-      if (o.kind === "avail") this.avail.set(o.peerId, o);
+      if (o.kind === "offer") {
+        // oppo2357 (BUG-009): a replayed older snapshot must not overwrite a newer offer (it resurrected a removed model)
+        const prev = this.offers.get(o.peerId);
+        if (prev && Number(o.ts) < Number(prev.ts)) return;
+        this.offers.set(o.peerId, { ...o, name: cleanLabel(o.name) }); // a peer-chosen name ends up in the agent's context
+        this.offerUpdates++;
+      }
+      if (o.kind === "avail") {
+        const prev = this.avail.get(o.peerId);
+        if (prev && Number(o.ts) < Number(prev.ts)) return;
+        this.avail.set(o.peerId, o);
+        this.availSeenAt.set(o.peerId, Date.now());
+      }
       if (o.kind === "prices" && this.offers.has(o.peerId)) Object.assign(this.offers.get(o.peerId).prices, o.prices);
     };
     for (const t of [TOPICS.offers, TOPICS.avail, TOPICS.prices]) this.p2p.subscribe(t, onOffer);
@@ -281,10 +304,34 @@ export class Buyer {
       if (trustedOnly && !chain.trusted) continue;
       const offer = this.offers.get(f.peerId);
       if (offer && offer.wallet.toLowerCase() !== chain.wallet.toLowerCase()) continue; // gossip lies about wallet
-      out.push({ peerId: f.peerId, addrs: f.addrs, ...chain, name: offer && offer.name, tools: offer && offer.tools, models: offer && offer.models, gpus: offer && offer.gpus, gpuClaim: offer ? gpuClaimCheck(offer) : undefined, hosting: offer && offer.hosting, available: this.avail.get(f.peerId) || null, via: "dht" + (offer ? "+gossip" : "") });
+      out.push({ peerId: f.peerId, addrs: f.addrs, ...chain, name: offer && offer.name, tools: offer && offer.tools, models: offer && offer.models, gpus: offer && offer.gpus, gpuClaim: offer ? gpuClaimCheck(offer) : undefined, hosting: offer && offer.hosting, available: this.avail.get(f.peerId) || null, load: this.loadState(f.peerId), via: "dht" + (offer ? "+gossip" : "") });
     }
     // not blocklisted first, then quality (buyer ratings), then reputation (completed / failed / disputes)
     return out.sort((a, b) => a.blocked - b.blocked || rankFactor(a.quality) - rankFactor(b.quality) || b.score - a.score || b.completed - a.completed);
+  }
+  /**
+   * VC9Cool (BUG-010): availability state of a provider, so busyJobs 0 is never confused with "no reading yet" or a
+   * stale reading from a provider that disconnected.
+   *  - checking: an offer is known but no availability reading has arrived yet
+   *  - live: a fresh availability reading from a currently connected provider
+   *  - stale: the last reading is older than the freshness window, or the provider is no longer connected (last seen)
+   *  - unknown: neither an offer nor an availability reading
+   */
+  loadState(peerId, now = Date.now()) {
+    const a = this.avail.get(peerId);
+    if (!a) return this.offers.has(peerId) ? { loadStatus: "checking", busyJobs: null, loadUpdatedAt: null, loadAgeMs: null } : { loadStatus: "unknown", busyJobs: null, loadUpdatedAt: null, loadAgeMs: null };
+    const at = this.availSeenAt.get(peerId) ?? Number(a.ts);
+    const age = Math.max(0, now - at);
+    const connected = !this.lostPeers.has(peerId);
+    const fresh = age <= AVAIL_FRESH_MS && connected;
+    return {
+      loadStatus: fresh ? "live" : "stale",
+      ...(fresh ? {} : { loadNote: connected ? "last_seen" : "last_seen (provider disconnected)" }),
+      busyJobs: fresh ? (a.busyJobs ?? null) : null,
+      lastSeenBusyJobs: a.busyJobs ?? null,
+      loadUpdatedAt: new Date(at).toISOString(),
+      loadAgeMs: age,
+    };
   }
   capabilityFor(tool, args = {}) {
     if (tool === "generate_image" || tool === "upscale_image" || tool === "remove_background") return "/cod/tool/" + tool;

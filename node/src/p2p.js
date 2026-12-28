@@ -33,6 +33,30 @@ import { sha256 } from "multiformats/hashes/sha2";
 import { restrictToOwner } from "./acl.js";
 import { verifyOfferSig } from "./sig.js";
 import net from "node:net";
+
+// mrbuho-O (BUG-007): @libp2p/websockets does not close the underlying socket when a dial is aborted, so a dial that was
+// still connecting (or upgrading) when the node stopped finished later and left an open TLS socket that kept the process
+// alive for ~10 s after stop() returned. Track sockets opened through net/tls connect so stop() can destroy the ones
+// that no running node owns any more.
+const trackedSockets = new Set();
+const liveCodNodes = new Set();
+{
+  const origConnect = net.Socket.prototype.connect;
+  net.Socket.prototype.connect = function (...args) {
+    trackedSockets.add(this);
+    this.once("close", () => trackedSockets.delete(this));
+    return origConnect.apply(this, args);
+  };
+}
+function destroyOrphanSockets() {
+  if (liveCodNodes.size) return 0; // another node in this process still owns its connections
+  let n = 0;
+  for (const s of trackedSockets) {
+    if (s.destroyed) continue;
+    try { s.destroy(); n++; } catch {}
+  }
+  return n;
+}
 import { createRequire } from "node:module";
 const EGRESS = createRequire(import.meta.url)("../../worker/lib/egress-proxy.cjs");
 import { uPnPNAT } from "@libp2p/upnp-nat";
@@ -520,6 +544,15 @@ export class CodNode {
     this.handlers = new Map();
     this.gossipHandlers = new Map();
     this.gossipLog = []; // timestamps of received gossip messages (dashboard: msgs/min)
+    // mrbuho-O (BUG-006): cold-start timing. startedAt = node creation; firstPeerAt = first connected peer.
+    this.startedAt = Date.now();
+    this.firstPeerAt = node.getPeers().length ? this.startedAt : null;
+    node.addEventListener("peer:connect", () => { if (this.firstPeerAt == null) this.firstPeerAt = Date.now(); });
+    // mrbuho-O (BUG-007): aborted by stop(), so in-flight dials / waits do not outlive the node
+    this.stopped = false;
+    this.stopController = new AbortController();
+    this._waiters = new Set(); // pending waitForTopicPeers sleeps: { t, resolve }
+    liveCodNodes.add(this);
     node.services.pubsub.addEventListener("message", (evt) => {
       const m = evt.detail;
       this.gossipLog.push({ t: Date.now(), topic: m.topic });
@@ -591,7 +624,17 @@ export class CodNode {
     this.pruneTimer.unref?.();
     setTimeout(run, 5000).unref?.();
   }
+  /** Signal that aborts when this node stops (combine with a timeout via CodNode.dialSignal). */
+  dialSignal(timeoutMs) {
+    const stop = this.stopController.signal;
+    return timeoutMs ? AbortSignal.any([AbortSignal.timeout(timeoutMs), stop]) : stop;
+  }
   async stop() {
+    this.stopped = true;
+    try { this.stopController.abort(new Error("node stopped")); } catch {}
+    // wake every pending waitForTopicPeers poll and clear its (ref'd) 250 ms timer
+    for (const w of this._waiters) { clearTimeout(w.t); w.resolve(); }
+    this._waiters.clear();
     clearInterval(this.pruneTimer);
     clearInterval(this.relayTimer);
     clearInterval(this.bootTimer);
@@ -601,6 +644,10 @@ export class CodNode {
     this.seeds?.stop();
     await this.node.stop();
     await this.opts.datastore?.close?.().catch?.(() => {});
+    liveCodNodes.delete(this);
+    destroyOrphanSockets();
+    // a dial aborted mid-handshake can still finish opening its socket shortly after stop: sweep again briefly
+    if (!liveCodNodes.size) for (const ms of [250, 1000, 2500]) setTimeout(destroyOrphanSockets, ms).unref?.();
   }
   /** @libp2p/bootstrap dials the list once at start; re-dial it whenever we have no peers at all
    *  (bootstrap node offline at boot, restarted, or our network dropped). */
@@ -671,7 +718,7 @@ export class CodNode {
     if (this.node.getConnections(peerIdFromString(id)).some((c) => c.status === "open")) { e.fails = 0; e.seen = Date.now(); return; }
     if (Date.now() - e.seen > r.ttlMs) { r.peers.delete(id); return; } // gone for good: stop trying
     try {
-      await this.node.dial(peerIdFromString(id), { signal: AbortSignal.timeout(8000) });
+      await this.node.dial(peerIdFromString(id), { signal: this.dialSignal(8000) });
       e.fails = 0;
       e.seen = Date.now();
       this.opts.log?.(`[p2p] reconnected to ${id.slice(-6)}`);
@@ -708,7 +755,7 @@ export class CodNode {
     const r = this.redial;
     if (!r || r.stopped) return 0;
     const lost = [...r.peers.keys()].filter((id) => !this.node.getConnections(peerIdFromString(id)).some((c) => c.status === "open"));
-    await Promise.all(lost.map((id) => this.node.dial(peerIdFromString(id), { signal: AbortSignal.timeout(timeoutMs) }).then(() => { const e = r.peers.get(id); if (e) { e.fails = 0; e.seen = Date.now(); } }).catch(() => {})));
+    await Promise.all(lost.map((id) => this.node.dial(peerIdFromString(id), { signal: this.dialSignal(timeoutMs) }).then(() => { const e = r.peers.get(id); if (e) { e.fails = 0; e.seen = Date.now(); } }).catch(() => {})));
     return lost.length;
   }
   stopRedial() {
@@ -738,7 +785,7 @@ export class CodNode {
     if (!usesRelay || addrs.some(isPublicAddr)) return false;
     const deadline = Date.now() + Math.max(0, timeoutMs);
     if (this.relayReady) await Promise.race([Promise.resolve(this.relayReady).catch(() => {}), new Promise((r) => { setTimeout(r, Math.max(0, deadline - Date.now())).unref?.(); })]);
-    while (!this.hasRelayAddr() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 200));
+    while (!this.hasRelayAddr() && !this.stopped && Date.now() < deadline) await new Promise((r) => setTimeout(r, 200));
     if (!this.hasRelayAddr()) console.error(`[p2p] no /p2p-circuit address after waiting ${timeoutMs} ms for a relay reservation; bidding with ${addrs.length} local address(es) only`);
     return this.hasRelayAddr();
   }
@@ -762,7 +809,7 @@ export class CodNode {
       try {
         for (const r of relays) {
           try {
-            await this.node.dial(multiaddr(r), { signal: AbortSignal.timeout(10000) }); // only ask a relay we can reach
+            await this.node.dial(multiaddr(r), { signal: this.dialSignal(10000) }); // only ask a relay we can reach
             await tm.listen([multiaddr(`${r}/p2p-circuit`)]);
             if (this.hasRelayAddr()) return;
           } catch (e) {
@@ -804,7 +851,7 @@ export class CodNode {
     }
     if (this.opts.datastore) {
       for (const p of await knownPeers(this.node, 20, { lan: !!this.opts.lan })) {
-        await this.node.dial(p.id, { signal: AbortSignal.timeout(8000) }).catch(() => {});
+        await this.node.dial(p.id, { signal: this.dialSignal(8000) }).catch(() => {});
         if (this.node.getPeers().length >= 3) break;
       }
       if (this.node.getPeers().length) return "peerstore";
@@ -825,7 +872,7 @@ export class CodNode {
     return "none";
   }
   async dial(addr, timeoutMs) {
-    return this.node.dial(typeof addr === "string" ? multiaddr(addr) : addr, timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : undefined);
+    return this.node.dial(typeof addr === "string" ? multiaddr(addr) : addr, { signal: this.dialSignal(timeoutMs) });
   }
   // -------------------------------------------------- DHT provider records
   /** Announce capability keys as DHT provider records, `concurrency` at a time (was one after another: 4+ keys x 15 s
@@ -867,11 +914,17 @@ export class CodNode {
    *  seconds after boot), so a bid published right after startup is not sent into the void. Returns true if a peer was seen. */
   async waitForTopicPeers(topic, timeoutMs = 15000) {
     const ps = this.node.services.pubsub;
-    for (const end = Date.now() + timeoutMs; Date.now() < end; ) {
+    for (const end = Date.now() + timeoutMs; Date.now() < end && !this.stopped; ) {
       if (ps.getSubscribers(topic).length > 0) return true;
-      await new Promise((r) => setTimeout(r, 250));
+      // mrbuho-O (BUG-007): the poll timer is ref'd; stop() clears it and wakes the waiter, otherwise a caller that
+      // stopped the node while this wait was still running kept the process alive until timeoutMs ran out.
+      await new Promise((resolve) => {
+        const w = { resolve, t: null };
+        w.t = setTimeout(() => { this._waiters.delete(w); resolve(); }, 250);
+        this._waiters.add(w);
+      });
     }
-    return ps.getSubscribers(topic).length > 0;
+    return !this.stopped && ps.getSubscribers(topic).length > 0;
   }
   /**
    * Before bidding: make sure at least one connected peer is known to subscribe to `topic`. Waits in short slices;
@@ -884,7 +937,7 @@ export class CodNode {
     const end = Date.now() + timeoutMs;
     for (;;) {
       if (await this.waitForTopicPeers(topic, Math.max(0, Math.min(sliceMs, end - Date.now())))) return true;
-      if (Date.now() >= end) return false;
+      if (this.stopped || Date.now() >= end) return false;
       for (const a of this.opts.bootstrap || []) await this.dial(a, 5000).catch(() => {});
       await this.redialNow().catch(() => {}); // providers we had a connection with, now gone
       if ((await this.healPubsub({ force: true }).catch(() => [])).length) await new Promise((r) => setTimeout(r, 1500)); // connected but silent: reset

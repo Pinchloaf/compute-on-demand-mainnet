@@ -29,6 +29,15 @@ export class StarterNode {
     this.book = new MarketBook({ pricing: this.pricing, chainId: cfg ? cfg.chainId : null, verifyFill: chain && cfg ? chainFillVerifier(() => contracts(cfg, chain), this.pricing) : null });
     this.offers = new Map(); // peerId -> verified offer
     this.avail = new Map();
+    this.availSeenAt = new Map(); // peerId -> local arrival time of the stored availability reading
+    this.offerUpdates = 0;
+    // VC9Cool (BUG-010): peers that were connected and then disconnected; their last load reading is "last_seen", not live.
+    // (Offers relayed through gossip from peers we never connected to directly are judged by age only.)
+    this.lostPeers = new Set();
+    try {
+      p2p.node.addEventListener("peer:connect", (e) => this.lostPeers.delete(e.detail.toString()));
+      p2p.node.addEventListener("peer:disconnect", (e) => this.lostPeers.add(e.detail.toString()));
+    } catch {}
     this.maxPeers = 5000; // R9-1 cap for offers / avail
     this.peerInfo = new Map(); // peerId -> { at, wallet, registered, trusted, stakeUsd, score, caps }
     this.events = []; // { kind, t (chain time), usd, tip, outcome }
@@ -46,8 +55,9 @@ export class StarterNode {
       if (this.cfg && o.chainId !== this.cfg.chainId) return;
       // R9-1: peer ids are free, so cap both maps (oldest-updated dropped first)
       const put = (m) => { m.delete(o.peerId); m.set(o.peerId, o); while (m.size > this.maxPeers) m.delete(m.keys().next().value); };
-      if (o.kind === "offer") put(this.offers);
-      if (o.kind === "avail") put(this.avail);
+      // oppo2357 (BUG-009): ignore a strictly older snapshot replayed for the same peer
+      if (o.kind === "offer") { const prev = this.offers.get(o.peerId); if (prev && Number(o.ts) < Number(prev.ts)) return; put(this.offers); this.offerUpdates++; }
+      if (o.kind === "avail") { const prev = this.avail.get(o.peerId); if (prev && Number(o.ts) < Number(prev.ts)) return; put(this.avail); this.availSeenAt.set(o.peerId, Date.now()); }
     };
     for (const t of [TOPICS.offers, TOPICS.avail, TOPICS.prices]) this.p2p.subscribe(t, onOffer);
     this.p2p.subscribe(TOPICS.market, (m, from) => {
@@ -89,6 +99,16 @@ export class StarterNode {
       this.bw = { at: now, total: { ...m.total }, relay, rate: { inBps: Math.round((m.total.in - this.bw.total.in) / dt), outBps: Math.round((m.total.out - this.bw.total.out) / dt), relayBps: Math.round((relay.in + relay.out - this.bw.relay.in - this.bw.relay.out) / dt) } };
     }
     for (const [p, o] of this.offers) if (now - o.ts > 10 * 60e3) this.offers.delete(p);
+  }
+  /** VC9Cool (BUG-010): checking / live / stale availability, see Buyer.loadState. */
+  loadState(peerId, now = Date.now()) {
+    const a = this.avail.get(peerId);
+    if (!a) return this.offers.has(peerId) ? { loadStatus: "checking", busyJobs: null, loadUpdatedAt: null, loadAgeMs: null } : { loadStatus: "unknown", busyJobs: null, loadUpdatedAt: null, loadAgeMs: null };
+    const at = this.availSeenAt.get(peerId) ?? Number(a.ts);
+    const age = Math.max(0, now - at);
+    const connected = !this.lostPeers.has(peerId);
+    const fresh = age <= 35000 && connected;
+    return { loadStatus: fresh ? "live" : "stale", ...(fresh ? {} : { loadNote: connected ? "last_seen" : "last_seen (provider disconnected)" }), busyJobs: fresh ? (a.busyJobs ?? null) : null, lastSeenBusyJobs: a.busyJobs ?? null, loadUpdatedAt: new Date(at).toISOString(), loadAgeMs: age };
   }
   relayBytes() {
     const m = this.p2p.node.byteMetrics;
@@ -177,7 +197,7 @@ export class StarterNode {
       const conns = node.getConnections(pid);
       const offer = this.offers.get(id);
       const info = await this.lookupPeer(id);
-      peers.push({ peerId: id, name: offer?.name || null, wallet: info.wallet, registered: info.registered, trusted: info.trusted ?? null, stakeUsd: info.stakeUsd ?? null, reputation: info.score ?? null, quality: info.quality ? { stars: info.quality.stars, ratings: info.quality.ratings, raters: info.quality.raters, ignored: info.quality.ignored } : null, capabilities: offer ? offer.capabilities.filter((c) => !c.startsWith("/cod/tool/") && !/^\/cod\/(llm|image|audio)\//.test(c)) : info.caps || [], models: offer?.models ? ["llm", "image", "audio"].flatMap((k) => (offer.models[k] || []).map((m) => m.id)) : [], tools: offer?.tools || [], hosting: !!offer?.hosting, relayed: conns.some((c) => c.remoteAddr.toString().includes("/p2p-circuit")), direction: conns[0]?.direction, addr: conns[0]?.remoteAddr.toString(), busy: this.avail.get(id)?.busyJobs ?? null });
+      peers.push({ peerId: id, name: offer?.name || null, wallet: info.wallet, registered: info.registered, trusted: info.trusted ?? null, stakeUsd: info.stakeUsd ?? null, reputation: info.score ?? null, quality: info.quality ? { stars: info.quality.stars, ratings: info.quality.ratings, raters: info.quality.raters, ignored: info.quality.ignored } : null, capabilities: offer ? offer.capabilities.filter((c) => !c.startsWith("/cod/tool/") && !/^\/cod\/(llm|image|audio)\//.test(c)) : info.caps || [], models: offer?.models ? ["llm", "image", "audio"].flatMap((k) => (offer.models[k] || []).map((m) => m.id)) : [], tools: offer?.tools || [], hosting: !!offer?.hosting, relayed: conns.some((c) => c.remoteAddr.toString().includes("/p2p-circuit")), direction: conns[0]?.direction, addr: conns[0]?.remoteAddr.toString(), busy: this.loadState(id, now).loadStatus === "live" ? (this.avail.get(id)?.busyJobs ?? null) : null, load: this.loadState(id, now) });
     }
     // "online" = recent signed offer AND currently connected to this node (bootstrap nodes see nearly everyone)
     const connected = new Set(peers.map((p) => p.peerId));
@@ -214,6 +234,10 @@ export class StarterNode {
       peers: { connected: peers.length, registered: peers.filter((p) => p.registered).length, agents: peers.filter((p) => p.name || p.registered).length, list: peers },
       providersByCapability: byCap,
       providersOnline: fresh.length,
+      // mrbuho-O (BUG-006): distinct offer publishers vs offer announcements (updates) received
+      distinctPublishers: this.offers.size,
+      offerUpdates: this.offerUpdates,
+      offersStatus: this.offers.size ? "offers seen" : (this.p2p.node.getPeers().length === 0 ? "connecting" : (now - (this.p2p.firstPeerAt ?? this.startedAt) < 15000 ? "Connected, waiting for the first offer" : "No offers seen in 15s (still listening)")),
       modelsOnline: [...models.values()],
       relay: { enabled: relaySvc?.enabled ?? !!relaySvc, reservations: relaySvc ? relaySvc.reservations.size : 0, activeCircuits: stop ? Math.max(0, stop.open) : 0, circuitsTotal: stop ? stop.streams : 0, relayedBytes: this.bw.relay.in + this.bw.relay.out, relayBps: this.bw.rate.relayBps },
       bandwidth: { totalIn: this.bw.total.in, totalOut: this.bw.total.out, inBps: this.bw.rate.inBps, outBps: this.bw.rate.outBps },

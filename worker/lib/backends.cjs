@@ -101,6 +101,23 @@ async function probeLmStudio(cfg, config) {
       models.length = 0;
       models.push(...kept);
     }
+    // BUG-008: Ollama's native /api/tags reports details.parameter_size ("0.5B", "1.7B"). Use it when present; the
+    // model id parser (models.js paramsB) remains the fallback for every other server.
+    if (/ollama/i.test(server || "") || models.some((id) => /:[\w.-]+$/.test(id) && !/[\\/]/.test(id))) {
+      try {
+        const tags = await getJson(base + "/api/tags", 3000, hdr);
+        for (const m of (tags && tags.models) || []) {
+          const id = m && (m.name || m.model);
+          const ps = m && m.details && m.details.parameter_size;
+          if (!id || typeof ps !== "string") continue;
+          const key = realToPub[id] || id;
+          details[key] = { ...(details[key] || {}), parameterSize: ps, quant: (details[key] && details[key].quant) || (m.details && m.details.quantization_level) || null };
+        }
+        if (Object.values(details).some((d) => d.parameterSize)) server = server || "Ollama";
+      } catch {
+        // not Ollama, or /api/tags unavailable: fall back to the id
+      }
+    }
     let loadedContext = null; // llama.cpp: n_ctx of one slot (prompt + completion must fit)
     let slots = null; // llama.cpp: parallel decoding slots (total_slots), the backend's real parallelism
     if (!Object.values(details).some((d) => d.loadedContext)) {

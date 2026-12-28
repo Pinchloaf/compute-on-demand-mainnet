@@ -134,5 +134,7 @@ test("AlexBotlord #4: fresh MCP session with 0 peers gets a connecting hint", as
   const ns1 = await t1.find((t) => t.name === "network_status").run({});
   assert.equal(ns1.connecting, undefined);
   const d1 = await t1.find((t) => t.name === "discover_providers").run({ capability: "/cod/cpu" });
-  assert.ok(Array.isArray(d1), "connected: discover_providers keeps returning an array");
+  // mrbuho-O (BUG-006): connected with an empty offer cache now says it is waiting for the first offer
+  assert.equal(d1.waitingForOffers, true, "connected but no offers yet: waiting hint");
+  assert.deepEqual(d1.providers, []);
 });
