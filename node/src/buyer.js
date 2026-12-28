@@ -435,7 +435,9 @@ export class Buyer {
       if (!chain || chain.wallet.toLowerCase() !== a.wallet.toLowerCase()) { if (!wasKnown) unknownFails++; continue; } // unregistered / lying
       if (trustedOnly && !chain.trusted) continue;
       if (disputable && !(await this.canDispute(chain, a.priceUsd, tool))) {
-        excluded.push({ peerId: a.peerId, wallet: a.wallet, reason: "not disputable: no dispute deposit (unstaked or too small for this price), or no eligible verifier for this job type" });
+        // name the actual cause: a missing verifier is not fixed by re-bidding non-disputable on the provider's behalf
+        const depOk = await this.disputeDepositOk(chain, a.priceUsd).catch(() => false);
+        excluded.push({ peerId: a.peerId, wallet: a.wallet, reason: depOk ? "not disputable: no eligible verifier for this job type" : "not disputable: no dispute deposit (unstaked or too small for this price)" });
         continue;
       }
       if (tool === "llm_chat" && S.isLlmV11(args)) {
@@ -481,6 +483,16 @@ export class Buyer {
     const bal = BigInt(await this.c.usdc.balanceOf(this.signer.address).catch(() => 0n));
     const room = bal > BigInt(amount) ? bal - BigInt(amount) : 0n;
     return cap < room ? cap : room;
+  }
+  /** Does this provider's free dispute deposit cover a disputable job at `priceUsd` (verifier availability aside)? */
+  async disputeDepositOk(chain, priceUsd) {
+    if (!chain || chain.stake == null) return false;
+    const minAmt = await this.c.escrow.minDisputableAmount?.().catch(() => 0n);
+    if (minAmt && units(priceUsd) < BigInt(minAmt)) return false; // SWEEP: dust jobs are never disputable
+    const need = await this.c.escrow.disputeStakeFor(this.signer.address, units(priceUsd)).catch(() => null);
+    if (need == null) return chain.stake > 0n;
+    const free = chain.wallet && this.c.registry && this.c.registry.freeStake ? await this.c.registry.freeStake(chain.wallet).catch(() => null) : null;
+    return (free ?? BigInt(chain.stake)) >= need;
   }
   async canDispute(chain, priceUsd, tool = null) {
     if (!chain || chain.stake == null) return false;
@@ -541,6 +553,24 @@ export class Buyer {
       const al = await Promise.resolve().then(() => this.c.usdc.allowance(me, this.cfg.escrow)).catch(() => null);
       if (al != null && al < amount) throw Object.assign(new Error(`insufficient USDC allowance: the escrow may spend $${usd(al)} of your USDC and this ${what} needs $${usd(amount)} (raise the allowance cap with set_spend_caps); nothing was locked`), { code: "insufficient_usdc_allowance", allowanceUsd: usd(al), needUsd: usd(amount) });
     }
+  }
+  /**
+   * Launch L-12 small-job rule: a dispute costs at least the minimum challenge bond, so a job no bigger than
+   * undisputableFallbackUsd may be bought non-disputable from a provider without a dispute deposit.
+   * "Small" is judged on the job itself (its reference price, or the price a provider quoted), not only on the bid
+   * ceiling: a caller that passes a generous max_price_usd (the OpenClaw proxy passes its per-request cap) used to
+   * push a sub-cent job over the threshold, so the fallback never ran and zero-stake providers left it unfilled.
+   */
+  smallJobForUndisputableFallback(tool, args, max, priceUsd = null) {
+    const lim = Number(this.undisputableFallbackUsd);
+    if (!(lim > 0)) return false;
+    if (Number(max) <= lim) return true;
+    if (priceUsd != null && Number(priceUsd) > 0 && Number(priceUsd) <= lim) return true;
+    try {
+      const ref = reference(this.pricing, tool, args).refUsd;
+      if (Number(ref) > 0 && Number(ref) <= lim) return true;
+    } catch {}
+    return false;
   }
   unfilled(b, tool, args, trustedOnly) {
     const dropped = b.dropped && b.dropped.length ? b.dropped : undefined;
@@ -663,8 +693,11 @@ export class Buyer {
       // so with any verifier on the network a default run_job found nobody. They now answer "no_deposit". Below the
       // minimum challenge bond a dispute costs more than the job, so such a job is re-bid once as non-disputable.
       const noDep = !b.accepts.length && disputable && b.declines ? b.declines.filter((d) => d.reason === "no_deposit").length : 0;
-      if (noDep && max <= this.undisputableFallbackUsd) {
-        this.log(`[buyer] ${noDep} provider(s) would take this $${max} job only as non-disputable (no dispute deposit); a dispute would cost more than the job, re-bidding as non-disputable`);
+      // A zero-stake provider that predates the signed "no_deposit" decline still accepts; postBid then drops that accept
+      // as "not disputable: no dispute deposit". Count those too, or the fallback never sees them.
+      const noDepDropped = !b.accepts.length && disputable && Array.isArray(b.dropped) ? b.dropped.filter((d) => /no dispute deposit/.test(String(d && d.reason || ""))).length : 0;
+      if ((noDep || noDepDropped) && this.smallJobForUndisputableFallback(tool, args, max)) {
+        this.log(`[buyer] ${noDep + noDepDropped} provider(s) would take this $${max} job only as non-disputable (no dispute deposit); a dispute would cost more than the job, re-bidding as non-disputable`);
         await this.closeBid(b.bidId, "expired");
         disputable = false;
         b = await this.postBid(tool, args, { maxPriceUsd: max, trustedOnly, chain: sub, disputable, ttlSec, collectMs, want, exclude, prefs, requireEncryption, confidentialOnly });
@@ -771,9 +804,18 @@ export class Buyer {
         errors.push(`${p.peerId.slice(-6)}: on your blocklist`);
         continue;
       }
-      if (disputable && !(await this.canDispute(await this.verifyPeer(p.peerId).catch(() => null), q.priceUsd, tool))) {
-        errors.push(`${p.peerId.slice(-6)}: no dispute deposit (pass disputable: false to hire it anyway; the job could not be challenged)`);
-        continue;
+      const directChain = disputable ? await this.verifyPeer(p.peerId).catch(() => null) : null;
+      if (disputable && !(await this.canDispute(directChain, q.priceUsd, tool))) {
+        // Direct-peer jobs (sticky host routing in the OpenClaw proxy) never post a bid, so the L-12 re-bid cannot run
+        // here: a small job to a zero-stake provider is hired non-disputable on this first attempt instead.
+        // only when the deposit is the problem: a missing verifier keeps the explicit refusal
+        if (!(await this.disputeDepositOk(directChain, q.priceUsd).catch(() => false)) && this.smallJobForUndisputableFallback(tool, args, maxPriceUsd ?? q.priceUsd, q.priceUsd)) {
+          this.log(`[buyer] provider ${p.peerId.slice(-6)} would take this $${q.priceUsd} job only as non-disputable (no dispute deposit); a dispute would cost more than the job, hiring it non-disputable`);
+          disputable = false;
+        } else {
+          errors.push(`${p.peerId.slice(-6)}: no dispute deposit (pass disputable: false to hire it anyway; the job could not be challenged)`);
+          continue;
+        }
       }
       const offerDirect = this.offers && this.offers.get(p.peerId);
       return this.payAndRun(p, { ...q, ...(deadlineSec ? { deadlineSec } : {}), maxResultBytes: resultMax, jobKey: sealedQuote ? q.jobKey : undefined, requireEncryption, llmProto: q.llmProto || (offerDirect && offerDirect.llmProto) || null, llmStream: Boolean(q.llmStream || (offerDirect && offerDirect.llmStream)), ...(isPrivate ? { private: true } : {}) }, { release, asyncRelease, onReleaseError, onDelta, onUpdate, disputable });

@@ -10,6 +10,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { S, loadPricing } from "../shared.js";
 import { LLM_MAX_TOKENS_CAP } from "../buyer.js";
+import { JOB_STATUS, chainNow } from "../chain.js";
 const OFFER_FRESH_MS = Number(process.env.COD_OFFER_FRESH_MS) > 0 ? Number(process.env.COD_OFFER_FRESH_MS) : 5 * 60_000;
 import { unmet } from "../models.js";
 
@@ -248,6 +249,81 @@ function toOpenAiCompletion({ id, created, model, result, cod }) {
   };
 }
 
+
+const FINAL_JOB_STATES = new Set(["Paid", "Refunded", "Resolved", "Challenged", "Committed", "Foreign"]);
+
+/**
+ * Durable record of every escrow job the proxy funds, plus the refund sweep for jobs that were refused, timed out or
+ * never settled. The buyer reports a funded job through onUpdate the moment createJob confirms, so a job whose
+ * provider then refuses it (the proxy answers "unfilled") is still remembered, across proxy restarts too.
+ */
+export class ProxyJobLedger {
+  constructor({ file = null, log = () => {} } = {}) {
+    this.file = file;
+    this.log = log;
+    this.jobs = new Map(); // jobId -> { jobId, status, deadline, priceUsd, recordedAt, updatedAt, refundTx?, lastError?, attempts? }
+    this.refundErrors = 0;
+    this.lastRefundError = null;
+    this.lastSweepAt = null;
+    if (file) this._load();
+  }
+  _load() {
+    try {
+      const j = JSON.parse(fs.readFileSync(this.file, "utf8"));
+      for (const rec of Array.isArray(j.jobs) ? j.jobs : []) {
+        if (rec && rec.jobId != null && rec.jobId !== "") this.jobs.set(String(rec.jobId), { ...rec, jobId: String(rec.jobId) });
+      }
+    } catch { /* fresh ledger */ }
+  }
+  _save() {
+    if (!this.file) return;
+    try {
+      fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
+      const tmp = this.file + ".tmp." + process.pid;
+      // keep the file bounded: newest 2000 records
+      const all = [...this.jobs.values()].sort((a, b) => (a.recordedAt || 0) - (b.recordedAt || 0)).slice(-2000);
+      fs.writeFileSync(tmp, JSON.stringify({ jobs: all }, null, 2) + "\n", { mode: 0o600 });
+      fs.renameSync(tmp, this.file);
+      try { fs.chmodSync(this.file, 0o600); } catch {}
+    } catch (e) {
+      this.log(`[proxy] could not save job ledger: ${e && e.message || e}`);
+    }
+  }
+  /** Record (or update) a job the buyer reported. Returns the record, or null if the update names no job. */
+  record(info) {
+    if (!info || info.jobId == null || info.jobId === "") return null;
+    const id = String(info.jobId);
+    if (!/^\d+$/.test(id)) return null;
+    const prev = this.jobs.get(id);
+    const status = info.status ? String(info.status) : (prev ? prev.status : "Funded");
+    // never move a final record back to an open state
+    const next = prev && FINAL_JOB_STATES.has(prev.status) && !FINAL_JOB_STATES.has(status) ? prev.status : status;
+    const deadline = Number(info.deadline ?? info.refundAfter ?? (prev && prev.deadline)) || (prev && prev.deadline) || null;
+    const priceUsd = info.quote && Number(info.quote.priceUsd) > 0 ? Number(info.quote.priceUsd)
+      : info.receipt && Number(info.receipt.priceUsd) > 0 ? Number(info.receipt.priceUsd)
+      : (prev ? prev.priceUsd : null);
+    const rec = { ...(prev || { recordedAt: Date.now() }), jobId: id, status: next, deadline, priceUsd: priceUsd ?? null, updatedAt: Date.now() };
+    if (info.reason && !rec.reason) rec.reason = String(info.reason).slice(0, 200);
+    this.jobs.set(id, rec);
+    this._save();
+    return rec;
+  }
+  open() {
+    return [...this.jobs.values()].filter((r) => !FINAL_JOB_STATES.has(r.status));
+  }
+  summary() {
+    const all = [...this.jobs.values()];
+    return {
+      tracked: all.length,
+      pendingRefund: this.open().length,
+      refunded: all.filter((r) => r.status === "Refunded").length,
+      refundErrors: this.refundErrors,
+      lastRefundError: this.lastRefundError,
+      lastSweepAt: this.lastSweepAt,
+    };
+  }
+}
+
 /**
  * Create the local OpenAI-compatible HTTP proxy around a Buyer instance.
  */
@@ -261,6 +337,9 @@ export function createOpenAiProxy({
   token = null,
   tokenFile = null,
   spendFile = null,
+  jobsFile = undefined,
+  refundSweepMs = null,
+  autoRefund = true,
   maxUsdPerRequest = 0.005,
   maxUsdPerHour = 0.25,
   maxUsdPerSession = 1.0,
@@ -292,6 +371,92 @@ export function createOpenAiProxy({
   }
 
   const ledger = new ProxySpendLedger({ file: spendFile, maxUsdPerRequest, maxUsdPerHour, maxUsdPerSession });
+  // jobsFile: undefined = beside the spend ledger (durable); null = memory only
+  const jobsPath = jobsFile === undefined ? (spendFile ? path.join(path.dirname(spendFile), "proxy-jobs.json") : null) : jobsFile;
+  const jobLedger = new ProxyJobLedger({ file: jobsPath, log });
+  const noteJob = (info) => {
+    try {
+      if (info && info.jobId != null) jobLedger.record(info);
+    } catch (e) {
+      log(`[proxy] could not record job: ${e && e.message || e}`);
+    }
+  };
+  let sweepTimer = null;
+  let sweepKick = null;
+  let sweeping = false;
+
+  /** Refund recorded jobs that are still Funded on-chain past their deadline (refused / timed out / never settled). */
+  async function refundSweep() {
+    if (sweeping) return [];
+    sweeping = true;
+    const done = [];
+    try {
+      jobLedger.lastSweepAt = Date.now();
+      const open = jobLedger.open();
+      if (!open.length) return done;
+      const escrow = buyer.c && buyer.c.escrow;
+      if (!escrow || typeof escrow.jobs !== "function" || typeof buyer.refund !== "function") return done;
+      // The contract allows refund() only once the block timestamp passes the deadline, so use chain time when we can
+      // read it (a PC clock running ahead would otherwise send refunds that revert).
+      let now = Math.floor(Date.now() / 1000);
+      if (buyer.chain && typeof buyer.chain.send === "function") {
+        const ct = await chainNow(buyer.chain).catch(() => null);
+        if (Number(ct) > 0) now = Number(ct);
+      }
+      const me = buyer.signer && buyer.signer.address ? String(buyer.signer.address).toLowerCase() : null;
+      for (const rec of open) {
+        try {
+          const j = await escrow.jobs(rec.jobId);
+          if (!j) continue;
+          if (me && j.buyer && String(j.buyer).toLowerCase() !== me) {
+            jobLedger.record({ jobId: rec.jobId, status: "Foreign" });
+            continue;
+          }
+          const st = JOB_STATUS[Number(j.status)] || "None";
+          const deadline = Number(j.deadline) || Number(rec.deadline) || 0;
+          if (st === "Funded") {
+            if (!deadline || now <= deadline) {
+              if (deadline && Number(rec.deadline) !== deadline) jobLedger.record({ jobId: rec.jobId, deadline });
+              continue;
+            }
+            const r = await buyer.refund(rec.jobId);
+            const cur = jobLedger.jobs.get(rec.jobId);
+            if (cur) { cur.refundTx = r && r.tx || null; cur.refundedUsd = r && r.refundedUsd; cur.lastError = undefined; }
+            jobLedger.record({ jobId: rec.jobId, status: "Refunded" });
+            log(`[proxy] job #${rec.jobId} was still Funded past its deadline; refunded $${r && r.refundedUsd} automatically`);
+            done.push(rec.jobId);
+          } else if (st !== "None") {
+            jobLedger.record({ jobId: rec.jobId, status: st });
+          }
+        } catch (e) {
+          const msg = String(e && (e.shortMessage || e.message) || e).slice(0, 200);
+          jobLedger.refundErrors += 1;
+          jobLedger.lastRefundError = { at: Date.now(), jobId: rec.jobId, error: msg };
+          const cur = jobLedger.jobs.get(rec.jobId);
+          if (cur) { cur.lastError = msg; cur.attempts = (cur.attempts || 0) + 1; jobLedger._save(); }
+          log(`[proxy] auto-refund of job #${rec.jobId} failed: ${msg}`);
+        }
+      }
+    } finally {
+      sweeping = false;
+    }
+    return done;
+  }
+
+  function startRefundSweep() {
+    if (!autoRefund || sweepTimer || env.COD_AUTO_REFUND === "0") return;
+    const every = Number(refundSweepMs) > 0 ? Number(refundSweepMs) : Number(env.COD_REFUND_SWEEP_MS) > 0 ? Number(env.COD_REFUND_SWEEP_MS) : 60000;
+    const run = () => refundSweep().catch((e) => log(`[proxy] refund sweep: ${e && e.message || e}`));
+    sweepKick = setTimeout(run, Math.min(5000, every));
+    sweepTimer = setInterval(run, every);
+    sweepKick.unref?.();
+    sweepTimer.unref?.();
+  }
+  function stopRefundSweep() {
+    if (sweepTimer) clearInterval(sweepTimer);
+    if (sweepKick) clearTimeout(sweepKick);
+    sweepTimer = sweepKick = null;
+  }
   const allowedModelSet = Array.isArray(allowModels) && allowModels.length ? new Set(allowModels) : null;
   const stickyMap = new Map(); // sessionKey -> { peerId, addrs, wallet, model, llmProto, llmStream, lastUsedAt }
   const rpmTimestamps = [];
@@ -583,6 +748,7 @@ export function createOpenAiProxy({
       release: true,
       asyncRelease,
       onDelta,
+      onUpdate: noteJob,
       onReleaseError: (err) => {
         releaseErrors.push({ at: Date.now(), error: String(err && err.message || err) });
         if (releaseErrors.length > 100) releaseErrors.shift();
@@ -609,6 +775,7 @@ export function createOpenAiProxy({
         jobOut = await buyer.runJob("llm_chat", normArgs, runOpts);
       }
 
+      if (jobOut && jobOut.jobId != null) noteJob(jobOut);
       if (!jobOut || jobOut.status === "unfilled" || !jobOut.result) {
         spendHold.cancel();
         stopKeepalive();
@@ -675,6 +842,7 @@ export function createOpenAiProxy({
         res.end();
       }
     } catch (e) {
+      if (e && e.jobId != null) noteJob({ jobId: e.jobId, status: "Funded", deadline: e.refundAfter, reason: e.code || e.message });
       spendHold.cancel();
       stopKeepalive();
       const status = e.code === "spend_cap" || e.code === "insufficient_usdc" || e.code === "insufficient_usdc_allowance" ? 402
@@ -709,7 +877,7 @@ export function createOpenAiProxy({
 
       const url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
       if (req.method === "GET" && url.pathname === "/health") {
-        return sendJson(res, 200, { ok: true, chainId: cid, spend: ledger.summary(), stickyHosts: stickyMap.size, releaseErrors: releaseErrors.length });
+        return sendJson(res, 200, { ok: true, chainId: cid, spend: ledger.summary(), stickyHosts: stickyMap.size, releaseErrors: releaseErrors.length, refunds: jobLedger.summary() });
       }
       if (req.method === "GET" && url.pathname === "/v1/models") {
         const cat = await discoverCatalog({ force: url.searchParams.get("refresh") === "1" });
@@ -742,8 +910,10 @@ export function createOpenAiProxy({
   return {
     server,
     ledger,
+    jobLedger,
     stickyMap,
     releaseErrors,
+    refundSweep,
     get token() { return authToken; },
     get port() { return boundPort; },
     get url() { return `http://${host}:${boundPort}`; },
@@ -753,11 +923,13 @@ export function createOpenAiProxy({
         server.listen(p, host, () => {
           server.removeListener("error", reject);
           boundPort = server.address().port;
+          startRefundSweep();
           resolve(this.url);
         });
       });
     },
     async close() {
+      stopRefundSweep();
       await new Promise((resolve) => server.close(() => resolve()));
       if (typeof buyer.flushReleases === "function") await buyer.flushReleases().catch(() => {});
     },
