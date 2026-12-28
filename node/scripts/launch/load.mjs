@@ -39,12 +39,13 @@ async function mkBuyer(i) {
   return { i, p2p, buyer, wallet, address: signer.address };
 }
 async function ready(buyers) {
-  const want = providers().length;
+  const want = providers().map((p) => p.peerId);
   const end = Date.now() + 60000;
-  while (Date.now() < end && !buyers.every((b) => b.buyer.offers.size >= want)) await sleep(250);
+  while (Date.now() < end && !buyers.every((b) => want.every((id) => b.buyer.offers.has(id)))) await sleep(250);
   return buyers.map((b) => b.buyer.offers.size);
 }
 async function runOne(b, tool, pathSel, i) {
+  if (pathSel !== "relay" && pathSel !== "direct" && pathSel !== "any") throw new Error("unknown path selector: " + pathSel);
   const set = new Set(providers().filter((p) => (pathSel === "relay" ? p.relay : pathSel === "direct" ? !p.relay : true)).map((p) => p.peerId));
   const t0 = Date.now();
   try {
@@ -60,7 +61,12 @@ const summarize = (rows, wallMs) => {
   return { jobs: rows.length, paid: okMs.length, failed: fails.length, p50: pct(okMs, 50), p95: pct(okMs, 95), p99: pct(okMs, 99), max: okMs.length ? Math.max(...okMs) : null, jpm: +(okMs.length / (wallMs / 60000)).toFixed(1), failReasons: [...new Set(fails.map((f) => `${f.status}: ${f.reason}`))].slice(0, 5) };
 };
 
-const nBuyers = mode === "sweep" ? Math.max(...String(flag("--levels", "1,2,4,8,16")).split(",").map(Number)) : Number(flag("--buyers", 1));
+const parseLevels = (raw) => {
+  const levels = String(raw).split(",").map((x) => Number(x));
+  if (!levels.length || levels.some((n) => !Number.isInteger(n) || n <= 0)) throw new Error("invalid --levels: expected positive integers, got " + raw);
+  return levels;
+};
+const nBuyers = mode === "sweep" ? Math.max(...parseLevels(flag("--levels", "1,2,4,8,16"))) : Number(flag("--buyers", 1));
 const buyers = [];
 for (let i = 0; i < nBuyers; i += 4) { // 4 at a time, 1 s apart: libp2p admits 5 new connections / s / host
   buyers.push(...(await Promise.all(Array.from({ length: Math.min(4, nBuyers - i) }, (_, k) => new Promise((r) => setTimeout(r, k * 250)).then(() => mkBuyer(i + k))))));
@@ -74,7 +80,7 @@ if (mode === "sweep") {
   const jobsPer = Number(flag("--jobs", 24));
   for (const tool of String(flag("--tools", "llm_chat,run_cpu_task")).split(","))
     for (const pathSel of String(flag("--paths", "direct,relay")).split(","))
-      for (const c of String(flag("--levels", "1,2,4,8,16")).split(",").map(Number)) {
+      for (const c of parseLevels(flag("--levels", "1,2,4,8,16"))) {
         const total = Math.max(jobsPer, c * 3);
         const rows = [];
         let next = 0;
@@ -91,7 +97,7 @@ if (mode === "sweep") {
   const until = Date.now() + Number(flag("--minutes", 90)) * 60000;
   const csv = path.join(DIR, "soak-jobs.csv");
   if (!fs.existsSync(csv)) fs.writeFileSync(csv, "ts,buyer,tool,path,ms,status,reason\n");
-  const mt = setInterval(() => fs.appendFileSync(path.join(DIR, "metrics.csv"), buyers.map((b) => metricsRow(`buyer-proc`, b.p2p)).slice(0, 1).join("\n") + "\n"), 10000);
+  const mt = setInterval(() => fs.appendFileSync(path.join(DIR, "metrics.csv"), buyers.map((b) => metricsRow(`buyer-proc`, b.p2p)).join("\n") + "\n"), 10000);
   await Promise.all(buyers.map(async (b) => {
     while (Date.now() < until) {
       const tool = seq % 2 ? "run_cpu_task" : "llm_chat", pathSel = seq % 3 === 0 ? "relay" : "direct";

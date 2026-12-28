@@ -325,13 +325,15 @@
 
   <script>
     document.querySelectorAll(".copy").forEach(function (btn) {
+      var orig = btn.textContent;
+      var timer = null;
       btn.addEventListener("click", function () {
         var el = document.getElementById(btn.getAttribute("data-copy"));
         if (!el || !navigator.clipboard) return;
         navigator.clipboard.writeText(el.textContent).then(function () {
-          var old = btn.textContent;
           btn.textContent = "Copied";
-          setTimeout(function () { btn.textContent = old; }, 1500);
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(function () { btn.textContent = orig; timer = null; }, 1500);
         });
       });
     });

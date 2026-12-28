@@ -88,15 +88,20 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const H = res.filter((x) => x.kind === "honest" && x.n >= MIN_N), S = res.filter((x) => x.kind === "substitute" && x.n >= MIN_N);
   const PREFIX = Number(arg("prefix-chars", 80));
   const hitRate = (r) => r.rows.filter((x) => x.prefix >= PREFIX || x.identical).length / r.rows.length;
-  const pH = Math.min(...H.map((x) => x.rate)), pS = Math.max(...S.map((x) => x.rate));
-  const qH = Math.min(...H.map(hitRate)), qS = Math.max(...S.map(hitRate));
   console.log("\naggregate over runs with >= " + MIN_N + " answers");
-  console.log("per job: judge() honest worst " + pct(pH) + ", substitute best " + pct(pS) + "; first " + PREFIX + " chars identical: honest worst " + pct(qH) + ", substitute best " + pct(qS));
   const windows = [];
-  for (const n of [5, 10, 20]) {
-    const a = windowRule(n, pH, pS), b = windowRule(n, qH, qS);
-    windows.push({ n, judge: a, prefix: b });
-    console.log("  window " + n + ": judge() flag if < " + a.t + " pass -> honest falsely flagged " + pct(a.falseFlag) + ", substitute missed " + pct(a.miss) + " | prefix flag if < " + b.t + " hits -> honest falsely flagged " + pct(b.falseFlag) + ", substitute missed " + pct(b.miss));
+  let pH = null, pS = null, qH = null, qS = null;
+  if (!H.length || !S.length) {
+    console.log("insufficient data: need at least one honest run and one substitute run with >= " + MIN_N + " answers");
+  } else {
+    pH = Math.min(...H.map((x) => x.rate)); pS = Math.max(...S.map((x) => x.rate));
+    qH = Math.min(...H.map(hitRate)); qS = Math.max(...S.map(hitRate));
+    console.log("per job: judge() honest worst " + pct(pH) + ", substitute best " + pct(pS) + "; first " + PREFIX + " chars identical: honest worst " + pct(qH) + ", substitute best " + pct(qS));
+    for (const n of [5, 10, 20]) {
+      const a = windowRule(n, pH, pS), b = windowRule(n, qH, qS);
+      windows.push({ n, judge: a, prefix: b });
+      console.log("  window " + n + ": judge() flag if < " + a.t + " pass -> honest falsely flagged " + pct(a.falseFlag) + ", substitute missed " + pct(a.miss) + " | prefix flag if < " + b.t + " hits -> honest falsely flagged " + pct(b.falseFlag) + ", substitute missed " + pct(b.miss));
+    }
   }
   for (const r of res) r.prefixHitRate = hitRate(r);
   const tj = arg("thresholds"); if (tj) fs.writeFileSync(path.resolve(HERE, tj), JSON.stringify({ note: "measured by node/scripts/judge-bench/score.mjs (fix-ops-w1 lane R); hand-off to lane N1 (verify.js / provider scoring). Per-job THRESHOLDS unchanged.", perJob: { thresholds: THRESHOLDS, honestWorst: pH, substituteBest: pS, prefixChars: PREFIX, prefixHonestWorst: qH, prefixSubstituteBest: qS }, windows, pairs: res.map((r) => ({ ref: r.ref, cand: r.cand, kind: r.kind, n: r.n, judgePass: r.rate, prefixHit: r.prefixHitRate })) }, null, 1) + "\n");

@@ -19,7 +19,7 @@ const out = { nProviders: N, at: new Date().toISOString() };
 // 1. passive gossip load
 const L = await createCodNode({ listen: ["/ip4/127.0.0.1/tcp/0"], mdns: false, lan: true, bootstrap: boot });
 const cnt = {}, bytes = {};
-for (const t of Object.values(TOPICS)) L.subscribe(t, (m) => { cnt[t] = (cnt[t] || 0) + 1; bytes[t] = (bytes[t] || 0) + JSON.stringify(m).length; });
+for (const t of Object.values(TOPICS)) L.subscribe(t, (m) => { cnt[t] = (cnt[t] || 0) + 1; bytes[t] = (bytes[t] || 0) + Buffer.byteLength(JSON.stringify(m)); });
 await sleep(5000);
 for (const k of Object.keys(cnt)) { cnt[k] = 0; bytes[k] = 0; }
 const ls = flag("--listen-sec", 60);
@@ -40,7 +40,7 @@ const tStart = Date.now();
 const marks = {};
 while (Date.now() - tStart < 120000) {
   const n = buyer.offers.size;
-  for (const f of [0.5, 0.9, 1]) if (!marks[f] && n >= Math.ceil(N * f)) marks[f] = Date.now() - tStart;
+  for (const f of [0.5, 0.9, 1]) if (marks[f] == null && n >= Math.ceil(N * f)) marks[f] = Date.now() - tStart;
   if (marks[1]) break;
   await sleep(200);
 }
@@ -51,9 +51,25 @@ out.discovery.dhtFindProviders = { found: dht.length, ms: Date.now() - td };
 // 3. bid -> first accept
 const rec = new Map();
 const origSet = buyer.pendingBids.set.bind(buyer.pendingBids);
-buyer.pendingBids.set = (k, pb) => { const t = Date.now(); const push = pb.accepts.push.bind(pb.accepts); pb.accepts.push = (...x) => { if (!pb.firstAt) pb.firstAt = Date.now() - t; return push(...x); }; rec.set(k, pb); return origSet(k, pb); };
-const provStats = () => { const agg = {}; for (const f of fs.readdirSync(DIR).filter((x) => /^scale-prov-\d+\.stats\.json$/.test(x))) { try { for (const [k, v] of Object.entries(JSON.parse(fs.readFileSync(path.join(DIR, f))))) if (k !== "at") agg[k] = (agg[k] || 0) + v; } catch {} } return agg; };
-const s0 = provStats();
+buyer.pendingBids.set = (k, pb) => { const t = Date.now(); const push = pb.accepts.push.bind(pb.accepts); pb.accepts.push = (...x) => { if (pb.firstAt == null) pb.firstAt = Date.now() - t; return push(...x); }; rec.set(k, pb); return origSet(k, pb); };
+const provStats = () => {
+  const agg = { _ok: true };
+  const files = fs.readdirSync(DIR).filter((x) => /^scale-prov-\d+\.stats\.json$/.test(x));
+  if (!files.length) { agg._ok = false; return agg; }
+  for (const f of files) {
+    try {
+      const raw = fs.readFileSync(path.join(DIR, f), "utf8");
+      if (!String(raw).trim()) { agg._ok = false; continue; }
+      for (const [k, v] of Object.entries(JSON.parse(raw))) if (k !== "at") agg[k] = (agg[k] || 0) + v;
+    } catch { agg._ok = false; }
+  }
+  return agg;
+};
+const readProvStats = async () => {
+  for (let i = 0; i < 5; i++) { const s = provStats(); if (s._ok) return s; await sleep(200); }
+  return provStats();
+};
+const s0 = await readProvStats();
 const firsts = [], nAcc = [];
 for (let i = 0; i < flag("--bids", 10); i++) {
   const b = await buyer.postBid("llm_chat", { messages: [{ role: "user", content: "scale " + i }], max_tokens: 16 }, { collectMs: 1500 });
@@ -66,9 +82,13 @@ for (let i = 0; i < flag("--bids", 10); i++) {
 out.bidToFirstAccept = { p50: pct(firsts, 50), p95: pct(firsts, 95), max: firsts.length ? Math.max(...firsts) : null, bidsWithAccept: firsts.length };
 out.acceptsPerBid = { p50: pct(nAcc, 50), max: Math.max(...nAcc) };
 await sleep(6000);
-const s1 = provStats();
-out.providerSideDuringBids = Object.fromEntries(["bidsSeen", "rateLimited", "declinedLow", "declinedNoDeposit", "declinedBusy", "accepted"].map((k) => [k, (s1[k] || 0) - (s0[k] || 0)]));
-out.providerSideDuringBids.providerConns = s1.conns;
+const s1 = await readProvStats();
+if (!s0._ok || !s1._ok) {
+  out.providerSideDuringBids = { unavailable: true, bidsSeen: null, rateLimited: null, declinedLow: null, declinedNoDeposit: null, declinedBusy: null, accepted: null, providerConns: s1._ok ? s1.conns : null };
+} else {
+  out.providerSideDuringBids = Object.fromEntries(["bidsSeen", "rateLimited", "declinedLow", "declinedNoDeposit", "declinedBusy", "accepted"].map((k) => [k, (s1[k] || 0) - (s0[k] || 0)]));
+  out.providerSideDuringBids.providerConns = s1.conns;
+}
 // 4. one paid job end to end
 const tj = Date.now();
 const r = await buyer.runJob("llm_chat", { messages: [{ role: "user", content: "scale job" }], max_tokens: 16 }, { disputable: false }).catch((e) => ({ status: "error", reason: e.message }));

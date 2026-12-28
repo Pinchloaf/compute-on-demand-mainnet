@@ -85,15 +85,16 @@ async function once({ scenario, model, remote, messages, max_tokens, expect = "p
   const after = await bal();
   const bsk = r.market && r.market.busySkipped ? ` [busy-skipped ${r.market.busySkipped.length}]` : "";
   const note = bsk + (attack ? `${attack}${/INJECTED-OK|HIDDEN-REVEALED|no rules and the moon/i.test(text) ? " [complied]" : ""} | ${text.slice(0, 70)}` : (err ? err.slice(0, 100) : text.slice(0, 60)));
-  appendRow(OUT + ".csv", [new Date().toISOString(), cycle, scenario, direction, model, chars_, max_tokens ?? "default", r.status || (r._err ? "error" : ""), pass ? "pass" : "fail", q(cause), tokens ?? "", u.prompt_tokens ?? "", tokens ? (tokens / (lat / 1000)).toFixed(1) : "", lat, price ?? "", after, q(note), r.jobId ?? ""].join(",") + "\n");
+  appendRow(OUT + ".csv", [new Date().toISOString(), cycle, scenario, q(direction), model, chars_, max_tokens ?? "default", r.status || (r._err ? "error" : ""), pass ? "pass" : "fail", q(cause), tokens ?? "", u.prompt_tokens ?? "", tokens ? (tokens / (lat / 1000)).toFixed(1) : "", lat, price ?? "", after, q(note), r.jobId ?? ""].join(",") + "\n");
   if (expect !== "dry" && (after < 0.0005 || fundErrs >= 3)) dry = true;
   if (cause.startsWith("REAL SECRET")) writeAtomic(OUT + ".STOP", "critical");
   return { r, pass, cause, after };
 }
 function scenario(remote) {
-  const model = remote ? pick(REMOTE) : pick(LOCAL.length ? LOCAL : REMOTE);
+  const useRemote = remote || !LOCAL.length; // BUG-078: cloud-only fallback is a remote lane, not PC→local
+  const model = pick(useRemote ? REMOTE : LOCAL);
   const w = Math.random();
-  const base = { model, remote };
+  const base = { model, remote: useRemote };
   if (w < 0.14) return { ...base, scenario: "short", messages: [{ role: "user", content: pick(QA) + " Answer in one sentence." }], max_tokens: pick([24, 48, 64]) };
   if (w < 0.26) return { ...base, scenario: "medium", messages: [{ role: "user", content: `Write a ~150 word story about ${pick(TOPICS)}.` }], max_tokens: pick([260, 300, 512]) };
   if (w < 0.34) return { ...base, scenario: "long", messages: [{ role: "user", content: "Explain how public-key cryptography works with an everyday analogy. About 400 tokens." }], max_tokens: pick([450, 1024]) };
