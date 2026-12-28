@@ -1087,7 +1087,9 @@ export class Buyer {
       }
     }
     // Verify: the bytes we got hash to what the provider committed on-chain.
-    const j = await this.c.escrow.jobs(jobId);
+    // The provider returns only after its commit is mined, but this buyer's RPC can still show Funded /
+    // ZeroHash for a moment (Job #25 on Base: same resultHash as the passing Job #20, yet hash_mismatch).
+    const j = await this.waitForCommittedJob(jobId);
     try {
       res = await this.openDelivery(res, jobId); // encrypted result -> plaintext (the AEAD binds it to this job and result hash)
     } catch (e) {
@@ -1095,6 +1097,9 @@ export class Buyer {
     }
     const localHash = ethers.keccak256(ethers.toUtf8Bytes(JSON.stringify(res.result)));
     this.jobs.get(jobId).result = res.result;
+    if (!this.commitmentVisible(j)) {
+      return done({ jobId, status: JOB_STATUS[Number(j.status)] || "Funded", result: res.result, code: "not_final", reason: "the provider delivered a result, but the on-chain commitment is not visible yet", note: "Retry job_fetch / job_status in a few seconds. Payment was not released." });
+    }
     if (localHash !== j.resultHash) {
       return done(await this.objectiveFailure(jobId, q, null, "hash_mismatch", "result does not match the on-chain commitment"));
     }
@@ -1225,11 +1230,30 @@ export class Buyer {
       await new Promise((r) => setTimeout(r, pollMs));
     }
   }
+  /** True once the escrow shows a usable result commitment (Committed / later, with a non-zero hash). */
+  commitmentVisible(j) {
+    if (!j) return false;
+    const st = JOB_STATUS[Number(j.status)];
+    return (st === "Committed" || st === "Paid" || st === "Challenged" || st === "Resolved") && j.resultHash && j.resultHash !== ethers.ZeroHash;
+  }
+  /**
+   * After a provider returns a delivery, wait until this RPC shows the commit. A single latest jobs()
+   * read can still be Funded / ZeroHash (Job #25), which used to be reported as hash_mismatch.
+   */
+  async waitForCommittedJob(jobId, { waitSec = Number(process.env.COD_COMMIT_WAIT_SEC ?? process.env.COD_FINALITY_WAIT_SEC ?? 30) } = {}) {
+    const end = Date.now() + Math.max(0, waitSec) * 1000;
+    let j = await this.c.escrow.jobs(jobId);
+    while (!this.commitmentVisible(j) && Date.now() < end) {
+      await sleep(250);
+      j = await this.c.escrow.jobs(jobId).catch(() => j);
+    }
+    return j;
+  }
   /** Download (again) the committed result of one of our jobs, e.g. after raising the size limit. Verifies the on-chain hash. */
   async fetchResult(jobId, { maxResultBytes } = {}) {
     const rec = this.jobs.get(String(jobId));
     if (!rec) throw Object.assign(new Error("unknown job for this session (fetch works for jobs started by this node since it started)"), { code: "unknown_job" });
-    const j = await this.c.escrow.jobs(jobId);
+    const j = await this.waitForCommittedJob(jobId);
     const st = JOB_STATUS[Number(j.status)];
     if (st !== "Committed" && st !== "Paid") throw new Error(`job is ${st}; nothing to fetch`);
     let res = await this.awaitDelivery(rec.peer, String(jobId), { waitForCommit: false, untilSec: 0, maxResultBytes: resultLimit(maxResultBytes, this.maxResultBytes) });
