@@ -70,7 +70,7 @@ import { SeedService, seedConfig } from "./seeds.js";
 
 export const DHT_PROTOCOL = "/cod/kad/1.0.0";
 export const TOPICS = { offers: "/cod/offers/1", avail: "/cod/avail/1", prices: "/cod/prices/1", market: "/cod/market/1" };
-export const PROTO = { job: "/cod/job/1.0.0", host: "/cod/host/1.0.0", market: "/cod/market/1.0.0", verify: "/cod/verify/1.0.0", relay: "/cod/relay/1.0.0", book: "/cod/book/1.0.0" };
+export const PROTO = { job: "/cod/job/1.0.0", jobStream: "/cod/job-stream/1.1.0", host: "/cod/host/1.0.0", market: "/cod/market/1.0.0", verify: "/cod/verify/1.0.0", relay: "/cod/relay/1.0.0", book: "/cod/book/1.0.0" };
 export const RELAY_HOP = "/libp2p/circuit/relay/0.2.0/hop";
 
 // Minimal libp2p Metrics implementation: counts bytes per connection and per protocol stream
@@ -1051,10 +1051,103 @@ export class CodNode {
       throw e;
     }
     await stream.close().catch(() => { try { stream.abort(new Error("close failed")); } catch {} });
-    if (protocol === PROTO.job || protocol === PROTO.host) this.rememberPeer(pid); // providers only (a starter node answering /cod/book is not one)
+    if (protocol === PROTO.job || protocol === PROTO.jobStream || protocol === PROTO.host) this.rememberPeer(pid); // providers only (a starter node answering /cod/book is not one)
     // R3-1: the remote side chose this text (it need not run scrubRemoteError): no control / bidi characters (terminal escape
     // sequences, fake log lines), bounded length, string code.
     if (res && res.error) throw Object.assign(new Error(cleanRemoteText(res.error, 500)), { code: typeof res.code === "string" ? cleanRemoteText(res.code, 64) : undefined, remote: true });
     return res;
+  }
+
+  /**
+   * Multi-frame request/response handler for streaming protocols (e.g. /cod/job-stream/1.1.0).
+   * Reads one length-prefixed JSON request, invokes fn(req, from, { send }), and writes either
+   * a terminal { type: "final", data } frame or an { error, code } frame.
+   */
+  async handleStream(protocol, fn, { maxBytes = MAX_MSG } = {}) {
+    await this.node.handle(protocol, async (stream, connection) => {
+      const lp = lpStream(stream, { maxDataLength: maxBytes });
+      const peer = connection.remotePeer.toString();
+      const h = connection.limits ? null : maHost(connection.remoteAddr?.toString?.() || "");
+      const ip = h?.kind === "ip" ? h.host : null;
+      let freeRead = this.admit(peer, ip, "read"), freeRun = null;
+      let writeChain = Promise.resolve();
+      const send = (frame) => {
+        const bytes = enc.encode(JSON.stringify(frame));
+        writeChain = writeChain.then(() => lp.write(bytes)).catch(() => {});
+        return writeChain;
+      };
+      try {
+        if (!freeRead) throw Object.assign(new Error("too many inbound requests"), { code: "busy" });
+        const req = JSON.parse(dec.decode((await lp.read({ signal: AbortSignal.timeout(15000) })).subarray()));
+        freeRead(); freeRead = null;
+        freeRun = this.admit(peer, ip, "run");
+        if (!freeRun) throw Object.assign(new Error("too many inbound requests"), { code: "busy" });
+        let res;
+        try {
+          if (req === null || typeof req !== "object") throw Object.assign(new Error("request must be a JSON object"), { code: "bad_request" });
+          res = await fn(req, peer, { send });
+        } catch (e) {
+          await writeChain;
+          await lp.write(enc.encode(JSON.stringify({ error: scrubRemoteError(e.message || e), code: typeof e.code === "string" ? e.code.slice(0, 64) : e.code })));
+          freeRun(); freeRun = null;
+          reapStream(stream);
+          await stream.close();
+          return;
+        }
+        await writeChain;
+        await lp.write(enc.encode(JSON.stringify({ type: "final", data: res ?? {} })));
+        freeRun(); freeRun = null;
+        reapStream(stream);
+        await stream.close();
+      } catch (e) {
+        stream.abort?.(e);
+      } finally {
+        freeRead?.(); freeRun?.();
+      }
+    }, { runOnLimitedConnection: true });
+  }
+  /**
+   * Open a streaming protocol request: sends obj, invokes onFrame(frame) for each intermediate
+   * { type: "delta", ... } frame, and resolves with the terminal { type: "final", data } payload.
+   */
+  async requestStream(peer, protocol, obj, { timeoutMs = 300000, addrs, onFrame = null, maxFrames = 65536 } = {}) {
+    const pid = typeof peer === "string" ? peerIdFromString(peer) : peer;
+    const mas = (addrs || []).flatMap((a) => { try { return [multiaddr(String(a))]; } catch { return []; } });
+    if (mas.length) {
+      const old = await this.node.peerStore.get(pid).then((r) => r.addresses.map((x) => x.multiaddr).filter((m) => String(m).includes("/p2p-circuit"))).catch(() => []);
+      await this.node.peerStore.patch(pid, { multiaddrs: [...mas, ...old] }).catch(() => this.node.peerStore.merge(pid, { multiaddrs: mas }).catch(() => {}));
+    }
+    const stream = await this.openStream(pid, protocol, Math.min(timeoutMs, 30000)).catch((e) => {
+      this.scheduleRedial(pid);
+      throw Object.assign(e, { notDelivered: true });
+    });
+    const lp = lpStream(stream, { maxDataLength: MAX_MSG });
+    const deadlineAt = Date.now() + timeoutMs;
+    let finalRes = null;
+    try {
+      await lp.write(enc.encode(JSON.stringify(obj)));
+      for (let frames = 0; frames < maxFrames; frames++) {
+        const left = Math.max(1000, deadlineAt - Date.now());
+        const raw = await lp.read({ signal: AbortSignal.timeout(left) });
+        const frame = JSON.parse(dec.decode(raw.subarray()));
+        if (frame && frame.error) {
+          throw Object.assign(new Error(cleanRemoteText(frame.error, 500)), { code: typeof frame.code === "string" ? cleanRemoteText(frame.code, 64) : undefined, remote: true });
+        }
+        if (frame && frame.type === "final") {
+          finalRes = frame.data ?? {};
+          break;
+        }
+        if (frame && frame.type === "delta" && typeof onFrame === "function") {
+          try { onFrame(frame); } catch {}
+        }
+      }
+      if (finalRes === null) throw new Error("stream ended without final result");
+    } catch (e) {
+      try { stream.abort(e); } catch {}
+      throw e;
+    }
+    await stream.close().catch(() => { try { stream.abort(new Error("close failed")); } catch {} });
+    if (protocol === PROTO.job || protocol === PROTO.jobStream || protocol === PROTO.host) this.rememberPeer(pid);
+    return finalRes;
   }
 }

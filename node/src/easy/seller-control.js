@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { C, OPS } from "../shared.js";
+import { C, OPS, GM } from "../shared.js";
 import { saveAsk } from "../provider.js";
 import { readJson, writeJson, settings } from "./paths.js";
 import { updateStatus } from "./updates.js";
@@ -50,11 +50,15 @@ export function status(L) {
   const consent = consentSummary(L);
   const asks = readJson(L.askFile, {}) || {};
   const sellOn = !!(settings(L).mode || {}).sell;
+  const gCfg = GM.gamingSettings(workerEnv(L));
+  const gState = GM.readGamingState(workerEnv(L));
+  const gamingPaused = !!(gState && gState.enabled && gState.paused);
   let state;
   if (!consent) state = "not_set_up";
   else if (c.stopped) state = pid ? "stopping" : "stopped";
   else if (!pid) state = "not_running";
   else if (c.paused) state = "paused";
+  else if (gamingPaused) state = "paused_gaming";
   else state = st.state || "starting";
   return {
     state,
@@ -72,6 +76,15 @@ export function status(L) {
     updatedAt: st.updatedAt || null,
     asks: { default: asks.defaultAskRatio ?? null, perTool: asks.askRatios || {} },
     limits: consent,
+    gaming: {
+      enabled: !!gCfg.enabled,
+      unloadAfterIdleMin: gCfg.unloadAfterIdleMin,
+      pauseWhileGaming: !!gCfg.pauseWhileGaming,
+      state: gState ? gState.state : "active",
+      paused: gamingPaused,
+      reason: gamingPaused ? gState.reason : null,
+      parkedModels: gState && Array.isArray(gState.parkedModels) ? gState.parkedModels.map((m) => m.publicId || m) : [],
+    },
     updates: updateStatus(L),
     note: !consent ? "Selling is not set up on this PC. The owner runs the Compute on Demand setup app (Start menu) first." : state === "not_running" ? "The seller is not running. Use seller_start, or sign out and in again (it starts at login)." : undefined,
   };
@@ -164,6 +177,42 @@ export async function earnings(L, net) {
   const { earningsSummary } = await import("../onboarding.js");
   const chain = await chainProvider(net.chain);
   return earningsSummary(chain, net.chain, await w.address());
+}
+
+/** Read current Gaming PC mode config + live state. */
+export function gamingStatus(L) {
+  const env = workerEnv(L);
+  const gCfg = GM.gamingSettings(env);
+  const gState = GM.readGamingState(env);
+  return {
+    enabled: !!gCfg.enabled,
+    unloadAfterIdleMin: gCfg.unloadAfterIdleMin,
+    pauseWhileGaming: !!gCfg.pauseWhileGaming,
+    resumeCooldownSec: gCfg.resumeCooldownSec,
+    state: gState ? gState.state : "active",
+    paused: !!(gState && gState.enabled && gState.paused),
+    reason: gState && gState.paused ? gState.reason : null,
+    parkedModels: gState && Array.isArray(gState.parkedModels) ? gState.parkedModels.map((m) => m.publicId || m) : [],
+  };
+}
+
+/** Save Gaming PC mode config (config.json only; never touches owner consent or manual pause). */
+export function setGaming(L, patchObj = {}) {
+  const env = workerEnv(L);
+  const cur = C.loadConfig(env);
+  const prev = cur.gaming || {};
+  const next = { ...prev };
+  if (patchObj.enabled != null) next.enabled = !!patchObj.enabled;
+  if (patchObj.pauseWhileGaming != null) next.pauseWhileGaming = !!patchObj.pauseWhileGaming;
+  if (patchObj.unloadAfterIdleMin != null && Number.isFinite(Number(patchObj.unloadAfterIdleMin))) {
+    next.unloadAfterIdleMin = Math.max(0, Math.min(1440, Number(patchObj.unloadAfterIdleMin)));
+  }
+  if (patchObj.resumeCooldownSec != null && Number.isFinite(Number(patchObj.resumeCooldownSec))) {
+    next.resumeCooldownSec = Math.max(0, Math.min(3600, Number(patchObj.resumeCooldownSec)));
+  }
+  C.write("config.json", { ...cur, gaming: next }, env);
+  if (!next.enabled) GM.clearGamingState(env);
+  return gamingStatus(L);
 }
 
 /** Seller writes this; everyone else only reads it. */

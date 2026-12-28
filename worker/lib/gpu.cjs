@@ -13,18 +13,18 @@ const path = require("node:path");
 const { execFile } = require("node:child_process");
 const Gate = require("./runtime-gate.cjs");
 
-function run(cmd, args, timeout = 8000) {
+function run(cmd, args, timeout = 8000, env = process.env) {
   return new Promise((resolve) => {
     try {
-      execFile(cmd, args, { timeout, windowsHide: true, maxBuffer: 1 << 20 }, (e, stdout) => resolve(e ? null : String(stdout)));
+      execFile(cmd, args, { timeout, windowsHide: true, maxBuffer: 1 << 20, env }, (e, stdout) => resolve(e ? null : String(stdout)));
     } catch { resolve(null); }
   });
 }
 const gb = (bytes) => Math.round((bytes / 1024 ** 3) * 10) / 10;
 const rd = (p) => { try { return fs.readFileSync(p, "utf8").trim(); } catch { return null; } };
 
-async function nvidiaGpus(bin = "nvidia-smi") {
-  const out = await run(bin, ["--query-gpu=index,name,memory.total,memory.used,memory.free,utilization.gpu,driver_version", "--format=csv,noheader,nounits"]);
+async function nvidiaGpus(bin = "nvidia-smi", env = process.env) {
+  const out = await run(bin, ["--query-gpu=index,name,memory.total,memory.used,memory.free,utilization.gpu,driver_version", "--format=csv,noheader,nounits"], 8000, env);
   if (!out) return [];
   return out.trim().split(/\r?\n/).filter(Boolean).map((l) => {
     const c = l.split(",").map((s) => s.trim());
@@ -72,7 +72,7 @@ async function amdGpusRocmSmi(bin = "rocm-smi") {
   }).filter((g) => g.vramGb > 0);
 }
 async function listGpus({ env = process.env, nvidiaSmi } = {}) {
-  const nv = await nvidiaGpus(env.COD_NVIDIA_SMI_BIN || nvidiaSmi || "nvidia-smi");
+  const nv = await nvidiaGpus(env.COD_NVIDIA_SMI_BIN || nvidiaSmi || "nvidia-smi", env);
   let amd = process.platform === "win32" && !env.COD_SYSFS_ROOT ? [] : amdGpusSysfs(env.COD_SYSFS_ROOT || "/sys");
   const rocm = await amdGpusRocmSmi(env.COD_ROCM_SMI_BIN || "rocm-smi");
   if (!amd.length) amd = rocm;

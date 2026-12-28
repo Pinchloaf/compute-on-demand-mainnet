@@ -39,7 +39,141 @@ const DEFAULT_LLM_MAX_TOKENS = 2048; // when the buyer omits max_tokens (thinkin
 
 // Local models often send llm_chat args as `message` (string/object/array), a bare
 // prompt string, or `messages` as a string / JSON string. Coerce to messages[].
+
+function isLlmV11(a = {}) {
+  if (!a || typeof a !== "object") return false;
+  if (a.llm_proto === "1.1") return true;
+  if (a.tools != null || a.tool_choice != null || a.response_format != null || a.parallel_tool_calls != null || a.stop != null || a.top_p != null || a.seed != null) return true;
+  if (Array.isArray(a.messages)) {
+    for (const m of a.messages) {
+      if (!m || typeof m !== "object") continue;
+      if (m.role === "tool" || m.role === "developer" || m.tool_calls != null || m.tool_call_id != null || Array.isArray(m.content) || m.content === null) return true;
+    }
+  }
+  return false;
+}
+
+function flattenContentParts(raw) {
+  if (typeof raw === "string") return raw;
+  if (raw == null) return "";
+  if (Array.isArray(raw)) {
+    const parts = [];
+    for (const p of raw) {
+      if (typeof p === "string") { parts.push(p); continue; }
+      if (p && typeof p === "object" && p.type === "text" && typeof p.text === "string") { parts.push(p.text); continue; }
+      throw bad("Only text content parts are supported in llm_chat messages");
+    }
+    return parts.join("");
+  }
+  throw bad("message content must be a string or array of text parts");
+}
+
+function normalizeToolCalls(raw, { required = true } = {}) {
+  if (raw == null) {
+    if (required) throw bad("tool_calls must be a non-empty array");
+    return undefined;
+  }
+  if (!Array.isArray(raw) || raw.length === 0) throw bad("tool_calls must be a non-empty array");
+  if (raw.length > 64) throw bad("At most 64 tool_calls per message");
+  return raw.map((tc, i) => {
+    if (!tc || typeof tc !== "object" || Array.isArray(tc)) throw bad("Invalid tool_call entry");
+    const type = tc.type == null ? "function" : tc.type;
+    if (type !== "function") throw bad("tool_call type must be 'function'");
+    const fn = tc.function;
+    if (!fn || typeof fn !== "object" || Array.isArray(fn)) throw bad("tool_call.function is required");
+    const name = str(fn.name, 128, "tool_call.function.name", true);
+    let argsStr;
+    if (typeof fn.arguments === "string") argsStr = fn.arguments;
+    else if (fn.arguments && typeof fn.arguments === "object") argsStr = JSON.stringify(fn.arguments);
+    else if (fn.arguments == null) argsStr = "{}";
+    else throw bad("tool_call.function.arguments must be a string or object");
+    if (argsStr.length > 100000) throw bad("tool_call.function.arguments too long", 413);
+    const id = typeof tc.id === "string" && tc.id.length > 0 ? str(tc.id, 128, "tool_call.id") : "call_" + i;
+    return { id, type: "function", function: { name, arguments: argsStr } };
+  });
+}
+
+function validateToolCalls(tc) {
+  if (!Array.isArray(tc) || tc.length === 0 || tc.length > 64) return false;
+  for (const item of tc) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+    if (item.type !== "function") return false;
+    if (typeof item.id !== "string" || !item.id || item.id.length > 128) return false;
+    const fn = item.function;
+    if (!fn || typeof fn !== "object" || Array.isArray(fn)) return false;
+    if (typeof fn.name !== "string" || !fn.name || fn.name.length > 128) return false;
+    if (typeof fn.arguments !== "string" || fn.arguments.length > 100000) return false;
+  }
+  return true;
+}
+
+function hasLlmContent(result) {
+  if (!result || typeof result !== "object" || result.type !== "text") return false;
+  if (typeof result.text === "string" && result.text.trim().length > 0) return true;
+  if (validateToolCalls(result.tool_calls)) return true;
+  return false;
+}
+
+function normalizeTools(raw) {
+  if (raw == null) return undefined;
+  if (!Array.isArray(raw)) throw bad("tools must be an array");
+  if (raw.length === 0) return undefined;
+  if (raw.length > 128) throw bad("At most 128 tools");
+  const out = raw.map((t) => {
+    if (!t || typeof t !== "object" || Array.isArray(t)) throw bad("Invalid tool entry");
+    if (t.type !== "function") throw bad("tool.type must be 'function'");
+    const fn = t.function;
+    if (!fn || typeof fn !== "object" || Array.isArray(fn)) throw bad("tool.function is required");
+    const name = str(fn.name, 128, "tool.function.name", true);
+    const f = { name };
+    if (fn.description != null && fn.description !== "") f.description = str(fn.description, 4000, "tool.function.description");
+    if (fn.parameters != null) {
+      if (typeof fn.parameters !== "object" || Array.isArray(fn.parameters)) throw bad("tool.function.parameters must be an object");
+      f.parameters = fn.parameters;
+    }
+    if (typeof fn.strict === "boolean") f.strict = fn.strict;
+    return { type: "function", function: f };
+  });
+  const totalJson = JSON.stringify(out);
+  if (totalJson.length > 200000) throw bad("tools definitions too large", 413);
+  return out;
+}
+
+function normalizeToolChoice(raw) {
+  if (raw == null) return undefined;
+  if (typeof raw === "string") {
+    if (!["auto", "none", "required"].includes(raw)) throw bad("tool_choice must be 'auto', 'none', 'required', or a function object");
+    return raw;
+  }
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    if (raw.type !== "function" || !raw.function || typeof raw.function !== "object") throw bad("tool_choice object must have { type: 'function', function: { name } }");
+    return { type: "function", function: { name: str(raw.function.name, 128, "tool_choice.function.name", true) } };
+  }
+  throw bad("Invalid tool_choice");
+}
+
+function normalizeResponseFormat(raw) {
+  if (raw == null) return undefined;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw bad("response_format must be an object");
+  if (raw.type === "text" || raw.type === "json_object") return { type: raw.type };
+  if (raw.type === "json_schema") {
+    const js = raw.json_schema;
+    if (!js || typeof js !== "object" || Array.isArray(js)) throw bad("response_format.json_schema is required");
+    const out = { name: str(js.name, 128, "response_format.json_schema.name", true) };
+    if (js.description != null && js.description !== "") out.description = str(js.description, 1000, "response_format.json_schema.description");
+    if (js.schema != null) {
+      if (typeof js.schema !== "object" || Array.isArray(js.schema)) throw bad("response_format.json_schema.schema must be an object");
+      if (JSON.stringify(js.schema).length > 100000) throw bad("response_format.json_schema.schema too large", 413);
+      out.schema = js.schema;
+    }
+    if (typeof js.strict === "boolean") out.strict = js.strict;
+    return { type: "json_schema", json_schema: out };
+  }
+  throw bad("response_format.type must be 'text', 'json_object', or 'json_schema'");
+}
+
 function coerceLlmChatMessages(a = {}) {
+  if (isLlmV11(a) && Array.isArray(a.messages) && a.messages.length) return a.messages;
   const fromValue = (v) => {
     if (v == null || v === "") return null;
     if (typeof v === "string") {
@@ -130,24 +264,84 @@ function normalizeArgs(tool, args = {}, pricing, { free = false } = {}) {
       return { image_base64 };
     }
     case "llm_chat": {
-      const src = coerceLlmChatMessages(a) || a.messages;
+      const v11 = isLlmV11(a);
+      const src = v11 ? a.messages : (coerceLlmChatMessages(a) || a.messages);
       if (!Array.isArray(src) || !src.length) throw bad("messages must be a non-empty array of {role, content}");
-      if (src.length > 100) throw bad("At most 100 messages");
+      const maxMsgs = v11 ? 400 : 100;
+      if (src.length > maxMsgs) throw bad(`At most ${maxMsgs} messages`);
       let total = 0;
       const messages = src.map((m) => {
-        const role = ["system", "user", "assistant"].includes(m && m.role) ? m.role : null;
-        if (!role) throw bad("message role must be system, user or assistant");
-        const content = str(m.content, 200000, "message content", true);
+        if (!v11) {
+          const role = ["system", "user", "assistant"].includes(m && m.role) ? m.role : null;
+          if (!role) throw bad("message role must be system, user or assistant");
+          const content = str(m.content, 200000, "message content", true);
+          total += content.length;
+          return { role, content };
+        }
+        if (!m || typeof m !== "object" || Array.isArray(m)) throw bad("Invalid message entry");
+        const rawRole = m.role === "developer" ? "system" : m.role;
+        const role = ["system", "user", "assistant", "tool"].includes(rawRole) ? rawRole : null;
+        if (!role) throw bad("message role must be system, developer, user, assistant or tool");
+        if (role === "tool") {
+          const tool_call_id = str(m.tool_call_id, 128, "tool_call_id", true);
+          const content = flattenContentParts(m.content);
+          if (content.length > 200000) throw bad("message content is longer than 200000 characters");
+          total += content.length + tool_call_id.length;
+          const outMsg = { role: "tool", tool_call_id, content };
+          if (typeof m.name === "string" && m.name) outMsg.name = str(m.name, 128, "message name");
+          return outMsg;
+        }
+        if (role === "assistant" && m.tool_calls != null) {
+          const tool_calls = normalizeToolCalls(m.tool_calls, { required: true });
+          const content = flattenContentParts(m.content);
+          if (content.length > 200000) throw bad("message content is longer than 200000 characters");
+          total += content.length + JSON.stringify(tool_calls).length;
+          return { role: "assistant", content, tool_calls };
+        }
+        const content = flattenContentParts(m.content);
+        if (!content) throw bad("message content is required");
+        if (content.length > 200000) throw bad("message content is longer than 200000 characters");
         total += content.length;
         return { role, content };
       });
-      if (total > 400000) throw bad("Conversation too long", 413);
-      return {
+      const out = {
         messages,
         model: str(a.model, 200, "model"),
         max_tokens: int(a.max_tokens, 1, free ? F.maxTokens || 256 : 4096, free ? 256 : DEFAULT_LLM_MAX_TOKENS),
         temperature: Math.max(0, Math.min(2, Number.isFinite(Number(a.temperature)) ? Number(a.temperature) : 0.7)),
       };
+      if (v11) {
+        out.llm_proto = "1.1";
+        const tools = normalizeTools(a.tools);
+        if (tools) { out.tools = tools; total += JSON.stringify(tools).length; }
+        const tool_choice = normalizeToolChoice(a.tool_choice);
+        if (tool_choice !== undefined) out.tool_choice = tool_choice;
+        if (typeof a.parallel_tool_calls === "boolean") out.parallel_tool_calls = a.parallel_tool_calls;
+        const response_format = normalizeResponseFormat(a.response_format);
+        if (response_format) out.response_format = response_format;
+        if (a.stop != null) {
+          if (typeof a.stop === "string") {
+            if (!a.stop || a.stop.length > 100) throw bad("stop string must be 1..100 characters");
+            out.stop = a.stop;
+          } else if (Array.isArray(a.stop)) {
+            if (a.stop.length > 4) throw bad("At most 4 stop sequences");
+            const stops = a.stop.map((s) => str(s, 100, "stop", true));
+            if (stops.length) out.stop = stops;
+          } else throw bad("stop must be a string or array of strings");
+        }
+        if (a.top_p != null && a.top_p !== "") {
+          const tp = Number(a.top_p);
+          if (!Number.isFinite(tp) || tp <= 0 || tp > 1) throw bad("top_p must be in (0, 1]");
+          out.top_p = tp;
+        }
+        if (a.seed != null && a.seed !== "") {
+          const sd = Number(a.seed);
+          if (!Number.isInteger(sd)) throw bad("seed must be an integer");
+          out.seed = sd;
+        }
+      }
+      if (total > 400000) throw bad("Conversation too long", 413);
+      return out;
     }
     case "transcribe_audio": {
       const audio_base64 = b64(a.audio_base64, L.maxInputBytes, "audio_base64");
@@ -208,7 +402,11 @@ const DEFAULT_BLOCK = [
 ];
 function textOf(tool, args) {
   if (tool === "generate_image") return `${args.prompt}\n${args.negative_prompt || ""}`;
-  if (tool === "llm_chat") return args.messages.map((m) => m.content).join("\n");
+  if (tool === "llm_chat") {
+    const parts = (args.messages || []).map((m) => [m.content || "", ...(Array.isArray(m.tool_calls) ? m.tool_calls.map((tc) => tc.function && tc.function.arguments || "") : [])].join("\n"));
+    if (Array.isArray(args.tools)) parts.push(JSON.stringify(args.tools));
+    return parts.join("\n");
+  }
   if (tool === "run_cpu_task") return "";
   return "";
 }
@@ -425,6 +623,9 @@ function validateResult(tool, args, result, pricing) {
   }
   if (tool === "llm_chat" || tool === "transcribe_audio") {
     if (result.type !== "text" || typeof result.text !== "string") return { ok: false, hard: true, reason: "expected text" };
+    if (tool === "llm_chat" && result.tool_calls !== undefined && !validateToolCalls(result.tool_calls)) {
+      return { ok: false, hard: true, reason: "invalid tool_calls shape" };
+    }
     return { ok: true };
   }
   if (tool === "run_cpu_task") {
@@ -436,4 +637,4 @@ function validateResult(tool, args, result, pricing) {
   return { ok: false, hard: true, reason: "unknown tool" };
 }
 
-module.exports = { normalizeArgs, coerceLlmChatMessages, exceedsFree, priceUsd, makeContentFilter, validateResult, pngInfo, imageInfo, audioMinSeconds, cpuTask, CPU_TASKS, DEFAULT_LLM_MAX_TOKENS, bad };
+module.exports = { normalizeArgs, coerceLlmChatMessages, isLlmV11, normalizeToolCalls, validateToolCalls, hasLlmContent, exceedsFree, priceUsd, makeContentFilter, validateResult, pngInfo, imageInfo, audioMinSeconds, cpuTask, CPU_TASKS, DEFAULT_LLM_MAX_TOKENS, bad };

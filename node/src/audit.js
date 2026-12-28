@@ -12,6 +12,7 @@ import fs from "node:fs";
 
 const require = createRequire(import.meta.url);
 const JOBS = require("../../worker/lib/jobs.cjs");
+const S = require("../../hub/lib/safety.cjs");
 
 export const AUDIT = { rateNew: Number(process.env.COD_AUDIT_RATE_NEW ?? 0.25), rateOld: Number(process.env.COD_AUDIT_RATE ?? 0.05), newJobs: 20, blockAfter: 3 };
 
@@ -19,8 +20,10 @@ export const AUDIT = { rateNew: Number(process.env.COD_AUDIT_RATE_NEW ?? 0.25), 
 export function plausible(tool, args, result) {
   if (!result || typeof result !== "object") return { ok: false, reason: "no result object" };
   if (tool === "llm_chat") {
+    const hasTools = S.validateToolCalls(result.tool_calls);
     const t = typeof result.text === "string" ? result.text.trim() : "";
-    if (!t) return { ok: false, reason: "empty completion" };
+    if (!t && !hasTools) return { ok: false, reason: "empty completion" };
+    if (!t && hasTools) return { ok: true };
     const words = t.toLowerCase().split(/\s+/).filter(Boolean);
     if (words.length >= 40) {
       const uniq = new Set(words).size;

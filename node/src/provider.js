@@ -13,7 +13,7 @@ import { peerIdFromMultihash, peerIdFromString } from "@libp2p/peer-id";
 import * as Digest from "multiformats/hashes/digest";
 import { TOPICS, PROTO, capabilityKeys, sanitizeDialAddrs } from "./p2p.js";
 import { contracts, usd, units, specHash, JOB_STATUS, chainNow, capsMaskFrom, capBitForTool, logs } from "./chain.js";
-import { C, HW, BK, JOBS, H, S, ABUSE, PRIV, loadPricing, hostRate, normalizeHostSpec, AdmissionGate } from "./shared.js";
+import { C, HW, BK, JOBS, H, S, ABUSE, PRIV, GM, loadPricing, hostRate, normalizeHostSpec, AdmissionGate } from "./shared.js";
 import { signOffer, verifyOfferSig, canonicalVoucherSig } from "./sig.js";
 import { MarketBook, reference, ceil6, chainFillVerifier, priceRef, publicArgs, stableKey } from "./market.js";
 import { judge, cappedTokens } from "./verify.js";
@@ -118,7 +118,7 @@ export class ProviderNode {
    * auto-accepts bids >= its ask. maxBuyerLostChallenges: ignore bids from buyers who lost more.
    * cheat: DEMO ONLY - return a bogus result instead of running the model (to show slashing).
    */
-  constructor({ p2p, wallet, chain, cfg, workerEnv, runtime, pricing, name = "worker", log = () => {}, offerEverySec = 10, askRatios = {}, defaultAskRatio = 1, hostAskRatio = 1, maxBuyerLostChallenges = 3, cheat = false, askFile = null, relayer = null, stateDir = undefined, encrypt = true, refusePlaintext = process.env.COD_REFUSE_PLAINTEXT === "1", persistResults = true, resultTtlSec = Number(process.env.COD_RESULT_TTL_SEC) > 0 ? Number(process.env.COD_RESULT_TTL_SEC) : 3600, attestation = null, dhtProvideEveryMs = null, dhtReannounceDebounceMs = null }) {
+  constructor({ p2p, wallet, chain, cfg, workerEnv, runtime, pricing, name = "worker", log = () => {}, offerEverySec = 10, askRatios = {}, defaultAskRatio = 1, hostAskRatio = 1, maxBuyerLostChallenges = 3, cheat = false, askFile = null, relayer = null, stateDir = undefined, encrypt = true, refusePlaintext = process.env.COD_REFUSE_PLAINTEXT === "1", persistResults = true, resultTtlSec = Number(process.env.COD_RESULT_TTL_SEC) > 0 ? Number(process.env.COD_RESULT_TTL_SEC) : 3600, attestation = null, dhtProvideEveryMs = null, dhtReannounceDebounceMs = null, gamingMonitor = null }) {
     Object.assign(this, { askFile, relayerPeer: relayer, p2p, wallet, chain, cfg, workerEnv, pricing: pricing || loadPricing(), name, log, offerEverySec, askRatios: { ...askRatios }, defaultAskRatio, hostAskRatio, maxBuyerLostChallenges, cheat, dhtProvideEveryMs, dhtReannounceDebounceMs });
     // Privacy (see docs/privacy.md): job arguments arrive encrypted to a single-use job key held in memory only; results leave
     // encrypted to the buyer; only ciphertext (and no args/prompt) is ever written to disk.
@@ -162,6 +162,22 @@ export class ProviderNode {
     // Owner limits (concurrency, daily jobs / GPU minutes, active hours, idle-only, pause) for every job this
     // node executes: paid runs and dispute re-runs. Same policy the hub daemon applies.
     this.gate = new AdmissionGate({ env: workerEnv });
+    this.gaming = gamingMonitor || new GM.GamingMonitor({
+      env: workerEnv,
+      getRunningCount: () => Math.max((this.inflight && this.inflight.size) || 0, (this.gate && this.gate.running && this.gate.running.size) || 0),
+      getHeldCount: () => this.heldCount(),
+      getHostingCount: () => (this.sessions && this.sessions.size) || 0,
+      getOfferedModels: () => {
+        const lms = this.capsNow && this.capsNow.backends && this.capsNow.backends.lmstudio;
+        if (!lms || !Array.isArray(lms.models) || !lms.models.length) return [];
+        const parkedIds = new Set(lms.parked || []);
+        return lms.models
+          .filter((id) => !parkedIds.has(id))
+          .map((id) => ({ publicId: id, backendId: BK.backendModelId(lms, id), details: (lms.details && lms.details[id]) || null }));
+      },
+      getLmsProbe: () => (this.capsNow && this.capsNow.backends && this.capsNow.backends.lmstudio) || null,
+      log: (m) => this.log(`[${this.name}] ${m}`),
+    });
     this.timers = [];
   }
   policy() {
@@ -172,6 +188,23 @@ export class ProviderNode {
   async caps() {
     const config = C.loadConfig(this.workerEnv);
     const [hw, backends] = await Promise.all([HW.detect(config), BK.probeAll(config)]);
+    const parked = this.gaming ? this.gaming.getParkedModels() : [];
+    if (parked.length && backends.lmstudio && config.backends && config.backends.lmstudio && config.backends.lmstudio.enabled !== false) {
+      const lms = backends.lmstudio;
+      const cur = new Set(lms.models || []);
+      lms.models = [...(lms.models || [])];
+      lms.details = { ...(lms.details || {}) };
+      for (const m of parked) {
+        if (!cur.has(m.publicId)) { lms.models.push(m.publicId); cur.add(m.publicId); }
+        if (m.details && !lms.details[m.publicId]) lms.details[m.publicId] = m.details;
+        if (m.backendId && m.backendId !== m.publicId && !["__proto__", "constructor", "prototype"].includes(m.publicId)) {
+          lms.aliases = { ...(lms.aliases || {}) };
+          Object.defineProperty(lms.aliases, m.publicId, { value: m.backendId, enumerable: true, writable: true, configurable: true });
+        }
+      }
+      if (lms.models.length > 0) lms.ok = true;
+      lms.parked = parked.map((m) => m.publicId);
+    }
     const runnable = BK.runnableTypes(backends).filter((t) => this.policy().allowedJobTypes.includes(t));
     const all = modelCatalog(backends, config, { ...this.perf, ...this.decodePerf }); // GPU-2/3: the backend-reported decode rate when there is one
     // only advertise models for tools the owner allows
@@ -199,6 +232,7 @@ export class ProviderNode {
     for (const w of PRIV.backendWarnings(this.capsNow.config, this.capsNow.backends)) this.log(`[${this.name}] privacy warning: ${w}`);
     await this.registerOnChain(stakeUsd, { ownerPassphrase });
     await this.p2p.handle(PROTO.job, (req, from) => this.onJob(req, from));
+    await this.p2p.handleStream(PROTO.jobStream, (req, from, io) => this.onJob(req, from, io));
     await this.p2p.handle(PROTO.host, (req, from) => this.onHost(req, from));
     await this.p2p.handle(PROTO.verify, (req, from) => this.onVerify(req, from));
     this.p2p.subscribe(TOPICS.market, (m, from) => this.onMarket(m, from));
@@ -228,10 +262,12 @@ export class ProviderNode {
     this.timers.push(setInterval(() => this.revealDuty().catch((e) => this.log(`[${this.name}] reveal push: ${e.message}`)), 5000)); // SWEEP-N1
     this.startDhtReannounce();
     for (const t of this.timers) t.unref?.();
+    if (this.gaming) this.gaming.start();
     return { wallet: this.address, peerId: this.p2p.peerId, capabilities: this.capKeys };
   }
   async stop() {
     this.stopDhtReannounce();
+    if (this.gaming) this.gaming.stop();
     for (const t of this.timers) clearInterval(t);
     for (const id of [...this.sessions.keys()]) await this.endSession(id, "worker shutting down").catch(() => {});
     await this.hosting.close();
@@ -349,7 +385,7 @@ export class ProviderNode {
     const prices = Object.fromEntries(this.capsNow.runnable.map((t) => [t, { ...this.pricing.tools[t], askRatio: this.askRatio(t) }]));
     const base = { v: 1, peerId: this.p2p.peerId, wallet: this.address, chainId: this.cfg.chainId, escrow: this.cfg.escrow, name: this.name, ts: Date.now() };
     const att = this.attestationReport();
-    await this.p2p.publish(TOPICS.offers, await signOffer(this.signer, { ...base, kind: "offer", capabilities: this.capKeys, gpus: this.capsNow.gpus, tools: this.capsNow.runnable, models: this.capsNow.models, prices, hosting, encryption: this.encrypt ? SEAL.SEAL_ALG : null, attestation: att ? { type: att.type } : null }));
+    await this.p2p.publish(TOPICS.offers, await signOffer(this.signer, { ...base, kind: "offer", capabilities: this.capKeys, gpus: this.capsNow.gpus, tools: this.capsNow.runnable, models: this.capsNow.models, prices, hosting, encryption: this.encrypt ? SEAL.SEAL_ALG : null, attestation: att ? { type: att.type } : null, llmProto: "1.1", llmStream: true }));
     await this.p2p.publish(TOPICS.avail, await signOffer(this.signer, { ...base, kind: "avail", busyJobs: this.running || 0, sessions: this.sessions.size, load: this.load() }));
     await this.publishAsk();
   }
@@ -615,6 +651,7 @@ export class ProviderNode {
         const pol = this.policy();
         if (!pol.allowedJobTypes.includes(msg.tool) || !this.capsNow.runnable.includes(msg.tool)) return dbg(`${msg.tool} not allowed / not runnable here`);
         // paused / outside hours / daily limit: don't promise work, and say nothing (owner policy is not advertised).
+        // Checked before clusterHealth so a gaming-mode or manual pause never pings/wakes the cluster GPU.
         // busy (running + held slots): keep going, so a bid we WOULD take gets an explicit busy decline below (issue #22)
         // instead of silence that the buyer can't tell from "nobody is here".
         const why = this.gate.check(msg.tool, this.heldCount());
@@ -625,6 +662,18 @@ export class ProviderNode {
         else if (why && !/busy/.test(why)) return dbg(`policy: ${why}`);
         else if (why) declineReason = "busy";
         busyWhy = why;
+        // cluster front: a lost shard must stop us taking bids at once, not at the next announce (cached check, cheap)
+        if (msg.tool === "llm_chat") {
+          const ch = await BK.clusterHealth(this.capsNow.config);
+          if (ch && !ch.ok) {
+            this.stats.declinedCluster = (this.stats.declinedCluster || 0) + 1;
+            if (!this._warnedCluster || Date.now() - this._warnedCluster > 60e3) {
+              this._warnedCluster = Date.now();
+              this.log(`[${this.name}] not taking llm_chat bids: model cluster unhealthy (${ch.reason})`);
+            }
+            return dbg(`cluster unhealthy: ${ch.reason}`);
+          }
+        }
         // bids carry only the public, priced parameters (msg.price); the job's args come with the run request
         ref = priceRef(this.pricing, msg.tool, msg.price);
         if (modelKind(msg.tool)) {
@@ -698,7 +747,7 @@ export class ProviderNode {
       return dbg("job key table full");
     }
     const att = msg.tool !== "host" ? this.attestationReport() : null;
-    const acc = await signOffer(this.signer, { v: 1, kind: "accept", bidId: msg.bidId, peerId: this.p2p.peerId, wallet: this.address, chainId: this.cfg.chainId, priceUsd, ...(msg.tool === "host" ? { specHash: ref.specHash } : { price: pub }), model, ...(jobKey ? { jobKey } : {}), ...(att ? { attestation: att } : {}), addrs: this.p2p.addrs(), ts: Date.now() });
+    const acc = await signOffer(this.signer, { v: 1, kind: "accept", bidId: msg.bidId, peerId: this.p2p.peerId, wallet: this.address, chainId: this.cfg.chainId, priceUsd, ...(msg.tool === "host" ? { specHash: ref.specHash } : { price: pub }), model, ...(jobKey ? { jobKey } : {}), ...(att ? { attestation: att } : {}), llmProto: "1.1", llmStream: true, addrs: this.p2p.addrs(), ts: Date.now() });
     await this.p2p.request(msg.peerId, PROTO.market, acc, { timeoutMs: 10000, addrs: this.bidAddrs(msg) }).catch((e) => this.diskFull(e) || this.log(`[${this.name}] accept not delivered to ${String(msg.peerId).slice(-6)} (${Array.isArray(msg.addrs) ? msg.addrs.length : 0} addrs in the bid${process.env.COD_DEBUG_BIDS && Array.isArray(msg.addrs) ? ": " + msg.addrs.slice(0, 8).map((a) => String(a).replace(/\/p2p\/.*/, "")).join(" ") : ""}): ${e.name || "Error"}: ${e.message}${e.cause && e.cause.message ? " (" + e.cause.message + ")" : ""}`));
   }
   /** reputation.buyers(wallet), cached for a minute (a buyer bidding repeatedly costs one RPC call). */
@@ -805,7 +854,7 @@ export class ProviderNode {
     const ratio = this.askRatio(tool, model && model.id);
     const priceUsd = ceil6(ref.refUsd * ratio);
     const att = this.attestationReport();
-    return { tool, price: ref.pub, model, priceUsd, referenceUsd: ref.refUsd, askRatio: ratio, priceUnits: units(priceUsd).toString(), wallet: this.address, deadlineSec: 600, jobKey: this.jobKeys.issue({ peerId: from, cls: "quote" }), ...(att ? { attestation: att } : {}), tip: this.tipInfo() };
+    return { tool, price: ref.pub, model, priceUsd, referenceUsd: ref.refUsd, askRatio: ratio, priceUnits: units(priceUsd).toString(), wallet: this.address, deadlineSec: 600, jobKey: this.jobKeys.issue({ peerId: from, cls: "quote" }), ...(att ? { attestation: att } : {}), llmProto: "1.1", llmStream: true, tip: this.tipInfo() };
   }
   /** Quote tip line: names this deployment's tip recipient (chain.json tipRecipient), never a hardcoded wallet. */
   tipInfo() {
@@ -825,7 +874,7 @@ export class ProviderNode {
     }
     const ratio = this.askRatio(tool, model && model.id);
     const priceUsd = ceil6(ref.refUsd * ratio); // this provider's ask (take-it price)
-    return { tool, args: ref.args, model, priceUsd, referenceUsd: ref.refUsd, askRatio: ratio, priceUnits: units(priceUsd).toString(), wallet: this.address, specHash: ref.specHash, deadlineSec: 600, tip: this.tipInfo() };
+    return { tool, args: ref.args, model, priceUsd, referenceUsd: ref.refUsd, askRatio: ratio, priceUnits: units(priceUsd).toString(), wallet: this.address, specHash: ref.specHash, deadlineSec: 600, llmProto: "1.1", llmStream: true, tip: this.tipInfo() };
   }
   // ------------------------------------------------------------ capacity holds (issue #19)
   // An accept promises nothing about capacity (many bids can be accepted at once), so the buyer asks for a
@@ -905,8 +954,11 @@ export class ProviderNode {
     let pfArgs = req.args;
     if (req.sealedArgs) pfArgs = tool === "llm_chat" ? this.openSealed(req.sealedArgs, SEAL.reserveAad(tool, req.specHash), from).args : undefined; // not consumed: the run uses the same key
     else if (pfArgs !== undefined && this.refusePlaintext) throw Object.assign(new Error("plaintext job arguments are refused by this worker: send them encrypted (sealedArgs)"), { code: "plaintext_refused" });
+    // Parked (idle-unloaded) models are pre-checked too, estimate-only, so a buyer cannot get an oversized prompt past the
+    // "nothing was locked" refusal just because the model is parked. No backend call is made while it is parked.
     if (tool === "llm_chat" && pfArgs && typeof pfArgs === "object") {
-      const pf = await JOBS.preflightLlm(pfArgs, { config: this.capsNow.config, caps: { backends: this.capsNow.backends } });
+      const parked = !!(this.gaming && this.gaming.isParked(pfArgs.model));
+      const pf = await JOBS.preflightLlm(pfArgs, { config: this.capsNow.config, caps: { backends: this.capsNow.backends }, localOnly: parked });
       if (!pf.ok) throw Object.assign(new Error(pf.message), { code: "too_long" });
     }
     if (!wallet) {
@@ -932,9 +984,9 @@ export class ProviderNode {
     this.stats.holds = (this.stats.holds || 0) + 1;
     return { ok: true, holdSec: Math.round(HOLD_MS / 1000) };
   }
-  async onJob(req, from) {
+  async onJob(req, from, streamIo = null) {
     try {
-      return await this.onJobInner(req, from);
+      return await this.onJobInner(req, from, streamIo);
     } catch (e) {
       // A run refused before it was admitted (bad auth, escrow not funded, wrong spec, busy ...) gives its capacity hold back
       // at once instead of pinning a slot for HOLD_MS. After admission the hold is already consumed, so this is then a no-op.
@@ -944,7 +996,7 @@ export class ProviderNode {
   }
   /** X-4: the jobs this node is serving right now, with their agent-chain position, price and escrow deadline. */
   servingCtx() { return [...(this.serving || new Map()).values()]; }
-  async onJobInner(req, from) {
+  async onJobInner(req, from, streamIo = null) {
     if (req.type === "quote") {
       if (req.price !== undefined && req.args === undefined) return this.quoteSealed(req, from);
       if (this.refusePlaintext) throw Object.assign(new Error("plaintext job arguments are refused by this worker: ask for a sealed quote (price)"), { code: "plaintext_refused" });
@@ -986,10 +1038,11 @@ export class ProviderNode {
     this.noteFundedBuyer(j.buyer); // a real, funded escrow from this buyer: own accept budget from now on (R1-5)
     const agreed = this.acceptedPrice(req.bidId, stableKey(publicArgs(q.tool, q.args)), j.buyer) ?? q.priceUsd; // market fill price, else my ask
     if (j.amount < units(agreed)) throw new Error(`escrow amount below the agreed price ($${usd(j.amount)} < $${agreed})`);
-    if (Number(j.deadline) < (await chainNow(this.chain)) + 30) {
+    const parkedReloadSec = q.tool === "llm_chat" && this.gaming && this.gaming.isParked(q.args && q.args.model) ? this.gaming.reloadBudgetSec() : 0;
+    if (Number(j.deadline) < (await chainNow(this.chain)) + 30 + parkedReloadSec) {
       // Phase2 L-25: refused before admission, so hand the escrow back now (L-6 path, capped per hour) instead of leaving it
       // Funded until the deadline for the buyer to notice.
-      const e = new Error("deadline too close");
+      const e = new Error(parkedReloadSec ? `deadline too close to reload parked model (need ${30 + parkedReloadSec}s)` : "deadline too close");
       this.refundUnrun(id, e);
       throw e;
     }
@@ -999,6 +1052,10 @@ export class ProviderNode {
     try {
       // other holds count as busy; ours is consumed in the same tick the slot is taken (else a parallel run sees it twice: hold + running)
       slot = await this.gate.admit(q.tool, () => this.heldCount(hkey), { onTake: () => this.holds && this.holds.delete(hkey) });
+    } catch (e) {
+      // Funded-run-after-hold race: if gaming mode paused between hold and funded run, refund the buyer at once.
+      if (/gaming mode/i.test(String(e && e.message))) this.refundUnrun(id, e);
+      throw e;
     } finally {
       if (this.holds) this.holds.delete(hkey);
     }
@@ -1011,7 +1068,7 @@ export class ProviderNode {
     { this.serving ||= new Map(); const bc = (this.bidCtx && this.bidCtx.get(String(req.bidId || ""))) || { hop: 1, root: null }; this.serving.set(id, { jobId: id, hop: bc.hop, root: bc.root || jobRoot(id), priceUsd: Number(usd(j.amount)), deadline: Number(j.deadline) }); }
     if (ctx.kid) this.jobKeys.consume(ctx.kid); // single use: the private half is gone before the job runs
     try {
-      return await this.execJob(id, req, q, ctx);
+      return await this.execJob(id, req, q, { ...ctx, deadline: Number(j.deadline), streamIo });
     } catch (e) {
       if (!this.results.has(id) && !this.jobs.has(id) && !/^content policy/.test(String(e.message))) this.refundUnrun(id, e);
       throw e;
@@ -1076,8 +1133,14 @@ export class ProviderNode {
     const f = await this.filter({ tool: q.tool, args: q.args });
     if (f && f.ok === false) throw new Error("content policy: " + (f.reason || "blocked"));
     this.running = (this.running || 0) + 1;
+    if (this.gaming) this.gaming.noteJobActivity();
     let result;
     const t0 = Date.now();
+    if (q.tool === "llm_chat" && this.gaming && this.gaming.isParked(q.args && q.args.model)) {
+      await this.gaming.ensureModelLoaded(q.args && q.args.model);
+      const lms = this.capsNow && this.capsNow.backends && this.capsNow.backends.lmstudio;
+      if (lms && Array.isArray(lms.parked)) lms.parked = lms.parked.filter((id) => id !== q.args.model);
+    }
     // DEMO ONLY cheat "swap": run a different (cheaper) model but label the result as the one paid for
     const backends = await BK.probeAll(this.capsNow.config);
     let runArgs = q.args;
@@ -1086,9 +1149,23 @@ export class ProviderNode {
       if (other) runArgs = { ...q.args, model: other.id };
     }
     try {
-      result = await JOBS.runJob({ id: String(req.jobId), tool: q.tool, args: runArgs }, { config: this.capsNow.config, caps: { backends }, policy: this.policy(), perf: { ...this.perf, ...this.decodePerf } });
+      // a cluster front gets its own (longer) time budget, always leaving time to commit before the escrow deadline
+      const deadlineChain = Number(ctx.deadline || (this.serving && this.serving.get(id)?.deadline) || 0);
+      const timeLimitSec = q.tool === "llm_chat" && deadlineChain ? BK.clusterJobLimitSec(this.capsNow.config, deadlineChain - (await chainNow(this.chain)) - 45) : undefined;
+      let deltaSeq = 0;
+      const onDelta = ctx.streamIo && q.tool === "llm_chat" ? (delta) => {
+        const seq = deltaSeq++;
+        if (ctx.resultKey) {
+          const sealed = SEAL.seal(delta, ctx.resultKey, SEAL.resultAad(String(req.jobId), "delta:" + seq));
+          ctx.streamIo.send({ type: "delta", seq, sealed });
+        } else {
+          ctx.streamIo.send({ type: "delta", seq, delta });
+        }
+      } : null;
+      result = await JOBS.runJob({ id: String(req.jobId), tool: q.tool, args: runArgs, ...(timeLimitSec ? { timeLimitSec } : {}) }, { config: this.capsNow.config, caps: { backends }, policy: this.policy(), perf: { ...this.perf, ...this.decodePerf }, onDelta });
     } finally {
       this.running -= 1;
+      if (this.gaming) this.gaming.noteJobActivity();
     }
     if (runArgs !== q.args) result = { ...result, model: q.args.model };
     if (q.tool === "llm_chat" && result.usage && result.usage.completion_tokens > 0 && result.model) {

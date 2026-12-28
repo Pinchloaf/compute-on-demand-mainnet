@@ -3,6 +3,7 @@
 // owner sets allowRemoteBackends in config.json.
 const fs = require("node:fs");
 const path = require("node:path");
+const CL = require("./cluster.cjs");
 
 const REMBG_CLASSES = ["Image Rembg (Remove Background)", "RMBG", "BRIA_RMBG_Zho", "easy imageRemBg"];
 
@@ -54,6 +55,42 @@ function publicModelId(lms, id) {
 }
 /** The id to send to the backend for an advertised model id. */
 const backendModelId = (lms, id) => (lms && lms.aliases && lms.aliases[id]) || id;
+
+const toolProbeCache = new Map(); // base + "|" + model -> { at, supportsTools }
+const TOOL_PROBE_TTL_MS = 10 * 60_000;
+/** Lightweight 1-token tool-support probe for OpenAI-compatible backends (cached). Returns true, false, or null on inconclusive error. */
+async function probeToolSupport(base, backendModel, hdr = {}, { ttlMs = TOOL_PROBE_TTL_MS } = {}) {
+  const key = base + "|" + backendModel;
+  const hit = toolProbeCache.get(key);
+  if (hit && Date.now() - hit.at < ttlMs) return hit.supportsTools;
+  try {
+    const r = await fetch(base + "/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...hdr },
+      signal: AbortSignal.timeout(8000),
+      body: JSON.stringify({
+        model: backendModel,
+        messages: [{ role: "user", content: "hi" }],
+        max_tokens: 1,
+        temperature: 0,
+        stream: false,
+        tools: [{ type: "function", function: { name: "ping", description: "ping", parameters: { type: "object", properties: {} } } }],
+        tool_choice: "none",
+      }),
+    });
+    let supportsTools = null;
+    if (r.ok) supportsTools = true;
+    else if (r.status === 400 || r.status === 422) {
+      const txt = await r.text().catch(() => "");
+      if (/does not support tools|tool[s ]*(?:not|un)supported|tools?.*not.*support|invalid.*tools/i.test(txt)) supportsTools = false;
+    }
+    if (supportsTools !== null) toolProbeCache.set(key, { at: Date.now(), supportsTools });
+    return supportsTools;
+  } catch {
+    return null;
+  }
+}
+
 async function probeLmStudio(cfg, config) {
   if (!cfg.enabled) return { ok: false, reason: "disabled" };
   try {
@@ -144,22 +181,69 @@ async function probeLmStudio(cfg, config) {
     }
     let loadedContext = null; // llama.cpp: n_ctx of one slot (prompt + completion must fit)
     let slots = null; // llama.cpp: parallel decoding slots (total_slots), the backend's real parallelism
-    try {
-      const props = await getJson(base + "/props", 2000, hdr);
-      const n = Number(props && props.default_generation_settings && props.default_generation_settings.n_ctx);
-      if (n > 0) { loadedContext = n; server = server || "llama.cpp"; }
-      const ts = Number(props && props.total_slots);
-      if (ts > 0) slots = ts;
-    } catch {
-      // not llama-server
+    if (!Object.values(details).some((d) => d.loadedContext)) {
+      try {
+        const props = await getJson(base + "/props", 2000, hdr);
+        const n = Number(props && props.default_generation_settings && props.default_generation_settings.n_ctx);
+        if (n > 0) { loadedContext = n; server = server || "llama.cpp"; }
+        const ts = Number(props && props.total_slots);
+        if (ts > 0) slots = ts;
+        // llama-server serves one GGUF under an alias: the basename tells the real size / quantisation (cluster fronts use an alias; never full path)
+        const file = props && typeof props.model_path === "string" ? path.basename(props.model_path.replace(/\\/g, "/")) : "";
+        if (file && models.length === 1) details[models[0]] = { ...(details[models[0]] || {}), file: file.slice(0, 120) };
+      } catch {
+        // not llama-server
+      }
     }
+    const aliasField = Object.keys(aliases).length ? { aliases } : {};
     const unloadedHint = /ollama/i.test(server || "")
       ? `no chat model loaded (${notLoaded.size} downloaded but not loaded; keep a model loaded with keep_alive, or set backends.lmstudio.allowJitLoad to let buyers load them)`
       : `no chat model loaded (${notLoaded.size} downloaded but not loaded; load one in LM Studio, or set backends.lmstudio.allowJitLoad to let buyers load them)`;
-    return { ok: models.length > 0, compatible: true, models, details, ...(Object.keys(aliases).length ? { aliases } : {}), server: server || "LLM server", loadedContext, slots, reason: models.length ? undefined : notLoaded.size && !allowJit ? unloadedHint : "no chat model loaded" };
+    // Cluster front (llama-server --rpc ...): the offer is only as good as every shard being alive.
+    const cl = CL.clusterConfig(cfg);
+    if (cl && models.length) {
+      const pubModel = cfg.defaultModel && models.includes(cfg.defaultModel) ? cfg.defaultModel : models[0];
+      const h = await CL.check({ base, headers: hdr, cfg: cl, model: backendModelId(aliasField, pubModel) });
+      const cluster = { label: cl.label, nodes: h.nodes, workers: h.workers, expectedTokensPerSec: cl.expectedTokensPerSec, healthy: h.ok, canaryAgeSec: h.canaryAgeSec };
+      if (!h.ok) return { ok: false, compatible: true, models: [], details, ...aliasField, server: server || "llama.cpp", loadedContext, slots, cluster, reason: "cluster unhealthy: " + h.reason };
+      return { ok: true, compatible: true, models, details, ...aliasField, server: server || "llama.cpp", loadedContext, slots, cluster };
+    }
+    // Apply owner tool-support overrides and optional lightweight tool probe for loaded models.
+    const toolMap = cfg && cfg.toolModels && typeof cfg.toolModels === "object" ? cfg.toolModels : null;
+    for (const id of models) {
+      details[id] = details[id] || {};
+      if (toolMap && typeof toolMap[id] === "boolean") details[id].supportsTools = toolMap[id];
+      else if (typeof cfg.supportsTools === "boolean") details[id].supportsTools = cfg.supportsTools;
+      else if (cfg.probeTools === true && !notLoaded.has(id)) {
+        const real = (aliases && aliases[id]) || id;
+        const probed = await probeToolSupport(base, real, hdr);
+        if (typeof probed === "boolean") details[id].supportsTools = probed;
+      }
+    }
+    return { ok: models.length > 0, compatible: true, models, details, ...aliasField, server: server || "LLM server", loadedContext, slots, reason: models.length ? undefined : notLoaded.size && !allowJit ? unloadedHint : "no chat model loaded" };
   } catch (e) {
-    return { ok: false, compatible: false, reason: e.message };
+    // a cluster front that hangs after a lost shard shows up here first (the /v1/models call times out): say so
+    return { ok: false, compatible: false, reason: CL.clusterConfig(cfg) ? "cluster unhealthy: front did not answer (" + CL.redactClusterDetail(e && e.message) + ")" : e.message };
   }
+}
+/** Cached cluster health of this worker's LLM front (null when it is not a cluster front). Cheap enough for every bid. */
+async function clusterHealth(config) {
+  const cfg = config && config.backends && config.backends.lmstudio;
+  const cl = CL.clusterConfig(cfg);
+  if (!cl || !cfg.enabled) return null;
+  try {
+    const base = checkUrl(cfg.url, config);
+    return await CL.check({ base, headers: authHeaders(cfg), cfg: cl, model: cfg.defaultModel || undefined });
+  } catch (e) {
+    return { ok: false, reason: CL.redactClusterDetail(e && e.message), nodes: cl.workers.length + 1, workers: cl.workers.length };
+  }
+}
+/** Job time limit for a cluster front (undefined = not a cluster: the worker default applies). roomSec = time to the escrow deadline. */
+function clusterJobLimitSec(config, roomSec) {
+  const cl = CL.clusterConfig(config && config.backends && config.backends.lmstudio);
+  if (!cl) return undefined;
+  const room = Number.isFinite(Number(roomSec)) ? Number(roomSec) : Infinity;
+  return Math.max(20, Math.min(cl.jobTimeLimitSec, Math.floor(room)));
 }
 async function probeWhisper(cfg, config) {
   if (!cfg.enabled) return { ok: false, reason: "disabled" };
@@ -308,4 +392,4 @@ function suggestConcurrency(backends, env = process.env) {
   return { value: 1, why: `${l.server || "LLM server"} does not report its parallelism (set COD_LMS_PARALLEL or --max-concurrent N)` };
 }
 
-module.exports = { publicModelId, backendModelId, isPathId, suggestConcurrency, probeAll, probeComfy, probeLmStudio, probeWhisper, runnableTypes, loadWorkflow, workflowHash, fill, Comfy, checkUrl, REMBG_CLASSES };
+module.exports = { clusterHealth, clusterJobLimitSec, publicModelId, backendModelId, isPathId, suggestConcurrency, probeAll, probeComfy, probeLmStudio, probeToolSupport, probeWhisper, runnableTypes, loadWorkflow, workflowHash, fill, Comfy, checkUrl, REMBG_CLASSES };

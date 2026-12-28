@@ -39,7 +39,7 @@ $icon.ContextMenuStrip = $menu
 
 $tick = {
   $s = Get-Status
-  $t = if (-not $s) { "status unavailable" } elseif ($s.state -eq "earning") { "selling" + $(if ($s.modelsOffered.Count) { ": " + ($s.modelsOffered -join ", ") } else { "" }) } else { $s.state -replace "_", " " }
+  $t = if (-not $s) { "status unavailable" } elseif ($s.state -eq "paused_gaming") { "Paused: gaming" } elseif ($s.state -eq "earning") { "selling" + $(if ($s.modelsOffered.Count) { ": " + ($s.modelsOffered -join ", ") } else { "" }) } else { $s.state -replace "_", " " }
   $txt = "Compute on Demand: $t"
   $icon.Text = $txt.Substring(0, [Math]::Min(63, $txt.Length))
 }
