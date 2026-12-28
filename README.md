@@ -210,7 +210,7 @@ Unchanged from hub mode and enforced locally by the worker: owner consent and li
 
 ```bash
 curl -L https://foundry.paradigm.xyz | bash && foundryup   # forge + anvil
-(cd contracts && forge build && forge test)                # 18 contract tests
+(cd contracts && forge build && forge test)                # 149 contract tests
 (cd node && npm install && npm test)                       # e2e demo + MCP test + unit tests
 npm run demo:p2p                                           # the decentralized demo (≈60 s)
 ```
