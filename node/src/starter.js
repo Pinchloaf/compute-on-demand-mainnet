@@ -44,7 +44,7 @@ export class StarterNode {
     this.startedAt = Date.now();
     this.cpu = { at: Date.now(), usage: process.cpuUsage(), pct: 0 };
     this.bw = { at: Date.now(), total: { in: 0, out: 0 }, relay: { in: 0, out: 0 }, rate: { inBps: 0, outBps: 0, relayBps: 0 } };
-    this.chainStatus = { configured: !!cfg, ok: false, error: chainError };
+    this.chainStatus = { configured: !!cfg, ok: false, pending: !!cfg && !chainError, error: chainError };
     this.timers = [];
   }
   async start() {
@@ -77,9 +77,9 @@ export class StarterNode {
     };
     tick(async () => this.sample(), 5000);
     if (this.c) {
-      const first = this.pollChain().catch((e) => (this.chainStatus = { configured: true, ok: false, error: e.shortMessage || e.message }));
+      const first = this.pollChain().catch((e) => this.#chainPollFailed(e));
       await Promise.race([first, new Promise((r) => setTimeout(r, 5000))]); // history scan continues in the background
-      tick(() => this.pollChain(), 5000);
+      tick(() => this.pollChain().catch((e) => this.#chainPollFailed(e)), 5000);
     }
     return this;
   }
@@ -146,6 +146,15 @@ export class StarterNode {
     if (!this._polling) this._polling = this._pollChain().finally(() => { this._polling = null; });
     return this._polling;
   }
+  #chainPollFailed(e) {
+    const error = e.shortMessage || e.message;
+    this.log("starter: " + error);
+    if (this.chainStatus?.ok || this.chainStatus?.block != null) {
+      this.chainStatus = { ...this.chainStatus, pending: false, stale: true, error };
+      return;
+    }
+    this.chainStatus = { configured: true, ok: false, pending: false, error };
+  }
   async _pollChain() {
     const t0 = Date.now();
     const head = await this.chain.getBlockNumber();
@@ -179,13 +188,14 @@ export class StarterNode {
         const o = RESOLUTION[Number(ev.args.outcome)];
         this.events.push({ kind: o === "provider_wrong" ? "failed" : "completed", outcome: o, t: await ts(ev.blockNumber), usd: usd(ev.args.toProvider + ev.args.tip), tip: usd(ev.args.tip) });
       }
+      this.fromBlock = to + 1; // commit each finished chunk so a later retry cannot double-count
     }
     this.fromBlock = head + 1;
     this.historyComplete = true;
     this.scannedThrough = head;
     const tipTo = await e.tipRecipient();
     const [tipsPaid, tipBal, tipBps, tipRecipient, providers, now, arbiter] = await Promise.all([e.tipsPaid(), this.c.usdc.balanceOf(tipTo), e.tipBps(), tipTo, this.c.registry.providerCount(), chainNow(this.chain), e.arbiter()]);
-    this.chainStatus = { configured: true, ok: true, chainId: this.cfg.chainId, network: this.cfg.chainId === 31337 ? "anvil (local)" : this.cfg.chainId === 84532 ? "Base Sepolia (testnet)" : String(this.cfg.chainId), rpc: String(this.cfg.rpcUrl || "(in-process)").replace(/\/\/[^@/]*@/, "//***@"), block: head, latencyMs: latency, chainTime: now, escrow: this.cfg.escrow, registeredProviders: Number(providers), tipsPaidUsd: usd(tipsPaid), tipWalletBalanceUsd: usd(tipBal), tipBps: Number(tipBps), tipRecipient, arbiter: arbiter === ethers.ZeroAddress ? "none (automatic verifiers)" : arbiter, checkedAt: Date.now() };
+    this.chainStatus = { configured: true, ok: true, pending: false, stale: false, chainId: this.cfg.chainId, network: this.cfg.chainId === 31337 ? "anvil (local)" : this.cfg.chainId === 84532 ? "Base Sepolia (testnet)" : String(this.cfg.chainId), rpc: String(this.cfg.rpcUrl || "(in-process)").replace(/\/\/[^@/]*@/, "//***@"), block: head, latencyMs: latency, chainTime: now, escrow: this.cfg.escrow, registeredProviders: Number(providers), tipsPaidUsd: usd(tipsPaid), tipWalletBalanceUsd: usd(tipBal), tipBps: Number(tipBps), tipRecipient, arbiter: arbiter === ethers.ZeroAddress ? "none (automatic verifiers)" : arbiter, checkedAt: Date.now() };
   }
   // ------------------------------------------------------------ state
   async state() {

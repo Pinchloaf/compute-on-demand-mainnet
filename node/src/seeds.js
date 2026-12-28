@@ -486,6 +486,7 @@ export class SeedService {
     if (!pub.length) this.confirmedSince = null;
     const self = this.selfSeed({ connClass: "public" });
     if (self.length) this.book.self = { addrs: self, at: Date.now() };
+    else this.book.self = null;
   }
   /** Addresses this node advertises as a seed to a requester on a connection of class connClass ([] = not a candidate). */
   selfSeed({ connClass = "public" } = {}) {

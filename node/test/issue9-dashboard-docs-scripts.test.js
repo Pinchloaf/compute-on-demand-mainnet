@@ -95,7 +95,8 @@ test("BUG-320px: grid columns can shrink below 320px so the starter dashboard ke
 test("BUG-073: docs Copy button restores Copy after a double click", async () => {
   const timers = [], btn = { textContent: "Copy", getAttribute: () => "cfg-cli", addEventListener: (_, f) => { btn.click = f; } };
   vm.runInNewContext(read("docs/index.html").split("<script>").at(-1).split("</script>")[0], {
-    document: { querySelectorAll: () => [btn], getElementById: () => ({ textContent: "example" }) },
+    document: { querySelectorAll: () => [btn], querySelector: () => ({ offsetHeight: 80 }), getElementById: () => ({ textContent: "example" }), documentElement: { style: { setProperty() {} } } },
+    window: { addEventListener() {} },
     navigator: { clipboard: { writeText: async () => {} } },
     setTimeout: (f) => { timers.push(f); return timers.length; },
     clearTimeout: (id) => { if (id) timers[id - 1] = () => {}; },

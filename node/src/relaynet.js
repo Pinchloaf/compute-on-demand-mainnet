@@ -311,5 +311,6 @@ export async function knownPeers(node, max = 20, { lan = false } = {}) {
       if (addrs.length) out.push({ id: p.id, addrs, t: Number(p.metadata?.get?.("last-seen")?.[0] ?? 0) });
     }
   } catch {}
+  out.sort((a, b) => b.t - a.t);
   return out.slice(0, max);
 }

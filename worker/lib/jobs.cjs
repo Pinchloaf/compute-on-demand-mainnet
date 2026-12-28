@@ -140,7 +140,7 @@ const handlers = {
     const base = checkUrl(config.backends.lmstudio.url, config);
     const temperature = Number(a.temperature) || 0;
     const buyerSet = a.max_tokens != null && a.max_tokens !== "" && Number.isFinite(Number(a.max_tokens));
-    const asked = Math.min(LIMITS.maxTokens, Math.max(1, buyerSet ? Number(a.max_tokens) : defaultLlmMaxTokens(config)));
+    const asked = Math.min(LIMITS.maxTokens, Math.max(1, Math.round(buyerSet ? Number(a.max_tokens) : defaultLlmMaxTokens(config))));
     // GPU-3: never ask the backend for more tokens than it can produce before the job's time limit. On a slow model
     // (12B on a GTX 1070: ~25 tok/s) max_tokens 4096 took ~160 s, past the 120 s limit: the job was aborted, refunded,
     // and the GPU time was lost, so any buyer could keep a provider's GPU busy for free. With a measured rate the cap
@@ -292,7 +292,7 @@ async function preflightLlm(a, { config, caps, signal } = {}) {
   try {
     const messages = [];
     for (const m of (a && a.messages) || []) if (m && typeof m.content === "string" && m.content.length && ["system", "user", "assistant"].includes(m.role)) messages.push({ role: m.role, content: m.content });
-    if (!messages.length) return { ok: true };
+    if (!messages.length) return { ok: false, message: "llm_chat requires a non-empty messages array of {role, content}; refusing to call the LLM backend with empty messages" };
     const lms = (caps && caps.backends && caps.backends.lmstudio) || {};
     const model = publicModelId(lms, a.model || config.backends.lmstudio.defaultModel || (lms.models || [])[0]);
     const ctx = contextWindow(lms, model);

@@ -5,13 +5,13 @@ header { display:flex; justify-content:space-between; align-items:center; paddin
 h1 { font-size:18px; margin:0; } h1 span { color:var(--mut); font-weight:400; }
 h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--mut); margin:0 0 10px; } h2 small { text-transform:none; letter-spacing:0; font-weight:400; }
 main { padding:20px 24px; display:flex; flex-direction:column; gap:16px; }
-.pill { padding:4px 10px; border-radius:999px; background:var(--line); font-size:12px; } .pill.ok { background:#163a2b; color:var(--ok); } .pill.bad { background:#3a1616; color:var(--bad); }
+.pill { padding:4px 10px; border-radius:999px; background:var(--line); font-size:12px; } .pill.ok { background:#163a2b; color:var(--ok); } .pill.bad { background:#3a1616; color:var(--bad); } .pill.warn { background:#3a2e16; color:#e6c36a; }
 .tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:12px; }
 .tile { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; } .tile b { display:block; font-size:24px; } .tile span { color:var(--mut); font-size:12px; }
 .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap:16px; }
 .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; overflow:auto; }
 table { width:100%; border-collapse:collapse; font-size:13px; } th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); white-space:nowrap; } th { color:var(--mut); font-weight:500; }
-dl { display:grid; grid-template-columns:max-content 1fr; gap:4px 14px; margin:0; } dt { color:var(--mut); } dd { margin:0; word-break:break-all; }
+dl { display:grid; grid-template-columns:max-content 1fr; gap:4px 14px; margin:0; } dt { color:var(--mut); } dd { margin:0; word-break:break-all; white-space:pre-line; }
 .bar { display:flex; align-items:center; gap:8px; margin:4px 0; } .bar i { display:block; height:8px; background:var(--acc); border-radius:4px; min-width:2px; } .bar code { width:120px; color:var(--mut); }
 .yes { color:var(--ok); } .no { color:var(--bad); } .mut { color:var(--mut); }
 footer { color:var(--mut); font-size:12px; padding:12px 24px 24px; }

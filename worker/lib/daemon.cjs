@@ -12,14 +12,7 @@ const PRIV = require("./privacy.cjs");
 const GPU_TYPES = new Set(["generate_image", "upscale_image", "remove_background", "llm_chat", "transcribe_audio"]);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function inHours(spec, d = new Date()) {
-  const m = String(spec || "00:00-24:00").match(/^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/);
-  if (!m) return true;
-  const start = Number(m[1]) * 60 + Number(m[2]);
-  const end = Number(m[3]) * 60 + Number(m[4]);
-  const t = d.getHours() * 60 + d.getMinutes();
-  return start <= end ? t >= start && t < end : t >= start || t < end;
-}
+const { inHours } = require("./daemon-hours.cjs");
 function today() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;

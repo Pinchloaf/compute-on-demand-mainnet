@@ -7,7 +7,7 @@
 import fs from "node:fs";
 import net from "node:net";
 import { C, BK } from "../shared.js";
-import { layout, network, sellerEnv, settings, saveSettings, ensureSellerPeerKey } from "./paths.js";
+import { layout, network, sellerEnv, settings, saveSettings, ensureSellerPeerKey, tcpPort } from "./paths.js";
 import { control, runningPid, writeStatus } from "./seller-control.js";
 
 export const REPROBE_MS = Number(process.env.COD_EASY_REPROBE_MS) > 0 ? Number(process.env.COD_EASY_REPROBE_MS) : 30000;
@@ -120,8 +120,10 @@ function portFree(port) {
   });
 }
 export async function pickPort(start, tries = 10, isFree = portFree) {
-  for (let p = start; p < start + tries; p++) if (await isFree(p)) return p;
-  throw Object.assign(new Error(`No free TCP port in ${start}..${start + tries - 1} for the seller`), { code: "no_port" });
+  if (!Number.isInteger(start) || start < 1 || start > 65535) throw Object.assign(new Error(`seller port must be an integer TCP port 1-65535, got ${start}`), { code: "bad_port" });
+  const last = Math.min(65535, start + tries - 1);
+  for (let p = start; p <= last; p++) if (await isFree(p)) return p;
+  throw Object.assign(new Error(`No free TCP port in ${start}..${last} for the seller`), { code: "no_port" });
 }
 
 export async function runSeller(env = process.env, { log = (m) => console.log(`${new Date().toISOString()} ${m}`) } = {}) {
@@ -152,7 +154,7 @@ export async function runSeller(env = process.env, { log = (m) => console.log(`$
   }
 }
 async function serve(L, netCfg, s, env, log, status) {
-  const port = await pickPort(Number(s.sellerPort) || netCfg.sellerPort);
+  const port = await pickPort(tcpPort(s.sellerPort, netCfg.sellerPort));
   if (port !== Number(s.sellerPort)) saveSettings(L, { sellerPort: port });
   const senv = sellerEnv(L, netCfg, env);
   if (!C.read("consent.json", null, senv)) throw Object.assign(new Error("No owner consent (run the setup app)"), { code: "no_consent" });

@@ -392,7 +392,7 @@ class Ledger {
   }
   spentToday(keyId, now = Date.now()) {
     return this.db
-      .prepare("SELECT COALESCE(-SUM(amount_micro),0) AS s FROM ledger WHERE key_id=? AND ts>=? AND ok=1 AND unit IN ('credit','refund')")
+      .prepare("SELECT COALESCE(-SUM(amount_micro),0) AS s FROM ledger WHERE key_id=? AND ts>=? AND ok=1 AND unit IN ('credit','refund','self-serve-refund')")
       .get(keyId, now - 86400000).s;
   }
   charge(keyId, amountUsd, { tool, unit = "credit", ref = null, now = Date.now() } = {}) {

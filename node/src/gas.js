@@ -47,8 +47,8 @@ export class Relayer {
    *   maxPerHourPerPeer, maxPerHourPerWallet, maxPerMinuteTotal, maxPerHourTotal, maxEthPerDay,
    *   minJobUnits (no relayed gas for dust jobs: 100 units = $0.0001).
    */
-  constructor({ p2p, signer, cfg, maxPerHourPerPeer = 120, maxPerHourPerWallet = 120, maxPerMinuteTotal = 30, maxPerHourTotal = 600, maxEthPerDay = "0.02", minJobUnits = 100n, log = () => {} }) {
-    Object.assign(this, { p2p, signer, cfg, maxPerHourPerPeer, maxPerHourPerWallet, maxPerMinuteTotal, maxPerHourTotal, maxEthPerDay: ethers.parseEther(String(maxEthPerDay)), minJobUnits: BigInt(minJobUnits), log });
+  constructor({ p2p, signer, cfg, maxPerHourPerPeer = 120, maxPerHourPerWallet = 120, maxPerMinuteTotal = 30, maxPerHourTotal = 600, maxEthPerDay = "0.02", minJobUnits = 100n, chargeFees, log = () => {} }) {
+    Object.assign(this, { p2p, signer, cfg, maxPerHourPerPeer, maxPerHourPerWallet, maxPerMinuteTotal, maxPerHourTotal, maxEthPerDay: ethers.parseEther(String(maxEthPerDay)), minJobUnits: BigInt(minJobUnits), chargeFees, log });
     this.c = contracts(cfg, signer);
     this.hits = new Map();
     this.stats = { relayed: 0, refused: 0, byOp: {} };

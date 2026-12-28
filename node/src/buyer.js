@@ -588,9 +588,15 @@ export class Buyer {
     if (!dropped && b.declines && b.declines.length && b.declines.every((d) => d.reason === "no_deposit")) {
       return { status: "unfilled", noDeposit: true, bidId: b.bidId, maxPriceUsd: b.maxPriceUsd, lockedUsd: 0, reason: `${b.declines.length} provider(s) would take the job, but only as non-disputable (no dispute deposit). Pass disputable: false to hire one (the job then cannot be challenged); nothing was locked`, declines: b.declines, suggestion: this.book.quote(tool, args, { trustedOnly }) };
     }
-    if (!dropped && b.declines && b.declines.some((d) => d.reason !== "no_deposit")) {
-      const q = b.declines.filter((d) => d.reason === "busy").map((d) => `${String(d.peerId).slice(-6)}: ${d.running} running${d.held ? ` + ${d.held} held` : ""} of ${d.max ?? "?"}`).join("; ");
+    if (!dropped && b.declines && b.declines.length && b.declines.every((d) => d.reason === "busy")) {
+      const q = b.declines.map((d) => `${String(d.peerId).slice(-6)}: ${d.running} running${d.held ? ` + ${d.held} held` : ""} of ${d.max ?? "?"}`).join("; ");
       return { status: "unfilled", busy: true, bidId: b.bidId, maxPriceUsd: b.maxPriceUsd, lockedUsd: 0, reason: `every provider that would take the job is busy (${q}); nothing was locked`, declines: b.declines, suggestion: this.book.quote(tool, args, { trustedOnly }) };
+    }
+    if (!dropped && b.declines && b.declines.length) {
+      const counts = {};
+      for (const d of b.declines) counts[d.reason || "unknown"] = (counts[d.reason || "unknown"] || 0) + 1;
+      const summary = Object.entries(counts).map(([reason, n]) => `${n} ${reason}`).join(", ");
+      return { status: "unfilled", busy: b.declines.some((d) => d.reason === "busy"), bidId: b.bidId, maxPriceUsd: b.maxPriceUsd, lockedUsd: 0, reason: `providers declined the job (${summary}); nothing was locked`, declines: b.declines, suggestion: this.book.quote(tool, args, { trustedOnly }) };
     }
     return { status: "unfilled", bidId: b.bidId, maxPriceUsd: b.maxPriceUsd, lockedUsd: 0, reason: dropped ? `every provider that accepted was excluded (${dropped.map((d) => d.reason).join("; ")}); nothing was locked` : `no ${trustedOnly ? "trusted (staked) " : ""}provider accepted $${b.maxPriceUsd} before the bid expired; nothing was locked`, dropped, suggestion: this.book.quote(tool, args, { trustedOnly }) };
   }

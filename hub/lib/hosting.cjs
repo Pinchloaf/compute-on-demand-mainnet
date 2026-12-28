@@ -23,7 +23,6 @@ const ABUSE = [
   { re: /\b(sendmail|swaks|ssmtp|msmtp|mailx)\b|:25\b|smtp:\/\//i, reason: "sending email from sessions is not allowed" },
   { re: /--privileged|nsenter|\/var\/run\/docker\.sock|mount\s+-t|modprobe|insmod/i, reason: "privilege escalation attempts are not allowed" },
 ];
-const HOURS = /^\d{2}:\d{2}-\d{2}:\d{2}$/;
 const DOMAIN = /^(\*\.)?([a-z0-9-]+\.)+[a-z]{2,}$/i;
 
 class Hosting {
@@ -69,7 +68,7 @@ class Hosting {
       maxRamGb: num(h.maxRamGb, L.maxRamGb, 4),
       maxGpus: Math.round(num(h.maxGpus, L.maxGpus, 0)),
       maxDiskGb: num(h.maxDiskGb, L.maxDiskGb, 10),
-      allowedHours: HOURS.test(String(h.allowedHours || "")) ? h.allowedHours : "00:00-24:00",
+      allowedHours: validHours(h.allowedHours) ? h.allowedHours : "00:00-24:00",
       networkPolicies: Array.isArray(h.networkPolicies) ? h.networkPolicies.filter((n) => nets.includes(n)) : ["none"],
       allowedImages: Array.isArray(h.allowedImages) ? h.allowedImages.filter((i) => images.includes(i)) : images.filter((i) => !this.P.images[i].gpu),
     };
@@ -409,7 +408,7 @@ class Hosting {
     if (!c || c.provider_id !== p.id) throw err("Unknown command", 404);
     const max = this.P.exec.maxOutputBytes;
     const cut = (x) => String(x == null ? "" : x).slice(0, max);
-    const res = { stdout: cut(body.stdout), stderr: cut(body.stderr), truncated: !!body.truncated || String(body.stdout || "").length > max };
+    const res = { stdout: cut(body.stdout), stderr: cut(body.stderr), truncated: !!body.truncated || String(body.stdout || "").length > max || String(body.stderr || "").length > max };
     this.db.prepare("UPDATE host_commands SET status='done', finished=?, exit_code=?, out_bytes=?, result_json=? WHERE id=?").run(this.now(), Number.isInteger(body.exitCode) ? body.exitCode : -1, Buffer.byteLength(res.stdout) + Buffer.byteLength(res.stderr), JSON.stringify(res), cid);
     this.notify(cid);
     return { ok: true };
@@ -502,9 +501,18 @@ class Hosting {
   }
 }
 
+function validHours(spec) {
+  const m = String(spec || "").match(/^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/);
+  if (!m) return false;
+  const sh = Number(m[1]), sm = Number(m[2]), eh = Number(m[3]), em = Number(m[4]);
+  if (sm > 59 || em > 59 || sh > 23) return false;
+  if (eh > 24 || (eh === 24 && em !== 0)) return false;
+  return true;
+}
 function inHours(spec, d = new Date()) {
-  const m = String(spec || "00:00-24:00").match(/^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/);
-  if (!m) return true;
+  const raw = spec == null || spec === "" ? "00:00-24:00" : String(spec);
+  if (!validHours(raw)) return false;
+  const m = raw.match(/^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/);
   const start = Number(m[1]) * 60 + Number(m[2]);
   const end = Number(m[3]) * 60 + Number(m[4]);
   const t = d.getHours() * 60 + d.getMinutes();

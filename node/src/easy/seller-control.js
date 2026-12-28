@@ -85,7 +85,12 @@ export function pause(L, reason = "paused from chat") {
 export function resume(L) {
   if (!consentSummary(L)) throw Object.assign(new Error("Selling is not set up on this PC (run the setup app first)"), { code: "not_set_up" });
   OPS.setPaused(workerEnv(L), false);
-  return { paused: false, running: !!runningPid(L), note: runningPid(L) ? "Taking jobs again." : "Resumed, but the seller process is not running: call seller_start." };
+  const running = !!runningPid(L);
+  if (!running) return { paused: false, running: false, note: "Resumed, but the seller process is not running: call seller_start." };
+  const st = status(L);
+  if (st.selling) return { paused: false, running: true, note: "Taking jobs again." };
+  if (st.state === "waiting_for_lmstudio") return { paused: false, running: true, selling: false, note: "Pause cleared; the seller is still waiting for LM Studio." };
+  return { paused: false, running: true, selling: false, note: `Pause cleared; seller state is ${st.state}.` };
 }
 /** Stop the background seller (it exits within a few seconds). Stays stopped across restarts until seller_start. */
 export function stop(L) {
@@ -135,7 +140,18 @@ export function setPrice(L, tool, ratio) {
   const floor = Number(c.minAskRatio) || 0;
   if (!Number.isFinite(r) || r < floor) throw Object.assign(new Error(`ratio ${ratio} is below the owner's floor of ${floor}x the list price; only the owner can lower the floor (setup app)`), { code: "below_floor" });
   if (r > MAX_ASK_RATIO) throw Object.assign(new Error(`ratio must be at most ${MAX_ASK_RATIO}x the list price`), { code: "too_high" });
-  const m = saveAsk(L.askFile, t, r);
+  saveAsk(L.askFile, t, r);
+  const m = readJson(L.askFile, {}) || {};
+  if (t === "*") {
+    // '*' means every allowed tool, not only the fallback default: seeded per-tool asks would otherwise stay in force.
+    m.askRatios = m.askRatios || {};
+    for (const allowed of c.allowedJobTypes) m.askRatios[allowed] = r;
+    for (const key of Object.keys(m.askRatios)) {
+      const keyTool = key.includes("@") ? key.slice(0, key.indexOf("@")) : key;
+      if (c.allowedJobTypes.includes(keyTool)) m.askRatios[key] = r;
+    }
+    writeJson(L.askFile, m);
+  }
   return { tool: t, ratio: r, floor, asks: { default: m.defaultAskRatio ?? null, perTool: m.askRatios || {} }, note: "Saved; a running seller picks it up within seconds." };
 }
 

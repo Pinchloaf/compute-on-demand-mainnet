@@ -75,11 +75,14 @@ export async function startEarning({ env, wallet, chain, cfg, p2p, home, relayer
   const offers = Object.fromEntries(Object.entries(asks).map(([t, a]) => {
     let listUsd = null;
     try {
-      const tool = t.split("@")[0];
+      const tool = t.includes("@") ? t.slice(0, t.indexOf("@")) : t;
       listUsd = tool === "host" ? reference(pricing, "host", { image: "node:22-bookworm-slim" }).refUsd : reference(pricing, tool, SAMPLE_ARGS[tool]).refUsd;
     } catch {}
-    const kind = modelKind(t.split("@")[0]);
-    const offered = kind ? (prov.capsNow.models[kind] || []).filter((m) => !t.includes("@") || m.id === t.split("@")[1]) : null;
+    const at = t.indexOf("@");
+    const tool = at < 0 ? t : t.slice(0, at);
+    const modelId = at < 0 ? null : t.slice(at + 1);
+    const kind = modelKind(tool);
+    const offered = kind ? (prov.capsNow.models[kind] || []).filter((m) => modelId == null || m.id === modelId) : null;
     return [t, { ...a, ...(offered ? { models: offered, modelsLabel: offered.map(modelLabel) } : {}), exampleUsd: listUsd != null ? Math.ceil(listUsd * a.askRatio * 1e6) / 1e6 : null, exampleListUsd: listUsd, unit: t === "host" ? "per minute (1 vCPU, 2 GB)" : "per sample job" }];
   }));
   return { provider: prov, summary: { status: "earning", wallet: w.address, walletCreated: !!w.created, payoutAddress: wallet.policy().payoutAddress || null, peerId: p2p.peerId, gas: { mode: gasMode, ethBalance: Number(ethers.formatEther(await chain.getBalance(w.address))) }, hardware: { gpus: hw.gpus.map(({ name, vramGb }) => ({ name, vramGb })), ramGb: hw.ramGb }, capabilities: info.capabilities.filter((k) => !k.startsWith("/cod/tool/")), offers, ownerFloor: policy.minAskRatio ?? 0.5, steps, next: "Jobs are accepted automatically. Check earnings_summary; spend earnings with run_job; withdraw to the owner's payout address with withdraw." } };
@@ -89,7 +92,7 @@ export async function startEarning({ env, wallet, chain, cfg, p2p, home, relayer
 export async function earningsSummary(chain, cfg, address, { fromBlock = cfg.deployBlock || 0 } = {}) {
   const { escrow: e, usdc, registry, reputation } = contracts(cfg, chain);
   const q = (f) => logs(e, f, fromBlock, "latest");
-  const [asProvider, asBuyer, paid, resolved, sOpen, sClaim, assigned] = await Promise.all([q(e.filters.JobCreated(null, null, address)), q(e.filters.JobCreated(null, address)), q(e.filters.JobPaid()), q(e.filters.JobResolved()), q(e.filters.SessionOpened(null, null, address)), q(e.filters.SessionClaimed()), q(e.filters.Verdict(null, address))]);
+  const [asProvider, asBuyer, paid, resolved, sOpen, sOpenBuyer, sClaim, assigned] = await Promise.all([q(e.filters.JobCreated(null, null, address)), q(e.filters.JobCreated(null, address)), q(e.filters.JobPaid()), q(e.filters.JobResolved()), q(e.filters.SessionOpened(null, null, address)), q(e.filters.SessionOpened(null, address)), q(e.filters.SessionClaimed()), q(e.filters.Verdict(null, address))]);
   const mine = new Set(asProvider.map((x) => x.args.id.toString()));
   const myV = new Set(assigned.map((x) => x.args.id.toString()));
   const mySess = new Set(sOpen.map((x) => x.args.id.toString()));
@@ -101,7 +104,7 @@ export async function earningsSummary(chain, cfg, address, { fromBlock = cfg.dep
     if (myV.has(id)) verifierUsd += usd(r.args.toVerifier);
   }
   for (const c of sClaim) if (mySess.has(c.args.id.toString())) (hostingUsd += usd(c.args.toProvider)), (tips += usd(c.args.tip)), sessions++;
-  const spent = asBuyer.reduce((a, x) => a + usd(x.args.amount), 0);
+  const spent = asBuyer.reduce((a, x) => a + usd(x.args.amount), 0) + sOpenBuyer.reduce((a, x) => a + usd(x.args.hold), 0);
   const r6 = (x) => Math.round(x * 1e6) / 1e6;
   const [bal, eth, p, rep] = await Promise.all([retryRead(() => usdc.balanceOf(address)), chain.getBalance(address), retryRead(() => registry.getProvider(address)), retryRead(() => reputation.reps(address))]);
   const earned = jobsUsd + hostingUsd + verifierUsd;
