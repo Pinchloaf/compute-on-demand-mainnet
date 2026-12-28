@@ -209,7 +209,10 @@ export class StarterNode {
     for (const t of Object.values(TOOL_OF)) mstats[t] = this.book.stats(t)[t].byModel || {};
     const models = new Map();
     for (const o of fresh) for (const kind of ["llm", "image", "audio"]) for (const m of (o.models && o.models[kind]) || []) {
-      const k = kind + ":" + m.id;
+      // BUG-019: keep LLM variants distinct (same id, different quant/context/params) so the dashboard
+      // never combines one variant's metadata with another variant's speed, and refresh order cannot flip the row.
+      const variant = kind === "llm" ? [m.quant ?? "", m.contextLength ?? "", m.paramsB ?? ""].join("|") : "";
+      const k = kind + ":" + m.id + (variant ? ":" + variant : "");
       const cur = models.get(k) || { kind, ...m, providers: 0 };
       cur.providers += 1;
       if (m.tokensPerSec && !(cur.tokensPerSec >= m.tokensPerSec)) cur.tokensPerSec = m.tokensPerSec;
@@ -238,7 +241,7 @@ export class StarterNode {
       distinctPublishers: this.offers.size,
       offerUpdates: this.offerUpdates,
       offersStatus: this.offers.size ? "offers seen" : (this.p2p.node.getPeers().length === 0 ? "connecting" : (now - (this.p2p.firstPeerAt ?? this.startedAt) < 15000 ? "Connected, waiting for the first offer" : "No offers seen in 15s (still listening)")),
-      modelsOnline: [...models.values()],
+      modelsOnline: [...models.values()].sort((a, b) => String(a.kind).localeCompare(String(b.kind)) || String(a.id).localeCompare(String(b.id)) || String(a.quant ?? "").localeCompare(String(b.quant ?? "")) || (Number(a.contextLength) || 0) - (Number(b.contextLength) || 0)),
       relay: { enabled: relaySvc?.enabled ?? !!relaySvc, reservations: relaySvc ? relaySvc.reservations.size : 0, activeCircuits: stop ? Math.max(0, stop.open) : 0, circuitsTotal: stop ? stop.streams : 0, relayedBytes: this.bw.relay.in + this.bw.relay.out, relayBps: this.bw.rate.relayBps },
       bandwidth: { totalIn: this.bw.total.in, totalOut: this.bw.total.out, inBps: this.bw.rate.inBps, outBps: this.bw.rate.outBps },
       dht: { routingTableSize: node.services.dht?.routingTable?.size ?? 0 },

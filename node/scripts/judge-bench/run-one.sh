@@ -2,7 +2,8 @@
 # One bench run: start llama-server on 127.0.0.1 only (never a LAN port) with the given model + flags, generate, stop it.
 # Usage: run-one.sh <llama-server> <model.gguf> <label> <limit> [extra llama-server args...]   (port: env BENCH_PORT, default 18431)
 set -eo pipefail
-BIN=$1; MODEL=$2; LABEL=$3; LIMIT=$4; shift 4
+BIN=$1; MODEL=$2; LABEL=$3; LIMIT=${4:-200}
+if [ "$#" -ge 4 ]; then shift 4; else shift 3; fi
 HERE=$(cd "$(dirname "$0")" && pwd); PORT=$BENCH_PORT; [ -n "$PORT" ] || PORT=18431
 mkdir -p "$HERE/out"
 "$BIN" -m "$MODEL" --host 127.0.0.1 --port $PORT -c 2048 -np 1 --seed 42 "$@" > "$HERE/out/$LABEL.server.log" 2>&1 &
