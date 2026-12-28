@@ -365,7 +365,7 @@ export async function setupDefaults(L, { probeFn, ports } = {}) {
     det = { best: null, hint: e.message };
   }
   const best = det?.best || null;
-  const lmsUp = !!(best && (best.ok || best.authRequired));
+  const lmsUp = !!(best && (best.ok || best.authRequired || !best.offline));
   const configured = !!(s.completedAt || wallets(L).buyer.exists() || wallets(L).seller.exists());
   const mode = s.mode || (lmsUp ? { buy: true, sell: true } : { buy: true, sell: false });
   const lim = proposedLimits();
@@ -453,12 +453,12 @@ export async function confirmSetup(L, b = {}, deps = {}) {
   // hookup
   const mcp = connectLmStudio(L, { file: deps.mcpFile, nodePath: deps.nodePath });
   let auto = null;
-  if (sell && b.autostart !== false) {
-    auto = await (deps.autostart || (async () => ({ supported: false })))(L, true).catch((e) => ({ supported: true, enabled: false, error: e.message }));
-    if (auto && auto.enabled) saveSettings(L, { autostart: true });
-  } else if (!sell && settings(L).autostart && b.autostart === false) {
+  if (b.autostart === false) {
     auto = await (deps.autostart || (async () => ({ supported: false })))(L, false).catch((e) => ({ error: e.message }));
     saveSettings(L, { autostart: false });
+  } else if (sell && b.autostart !== false) {
+    auto = await (deps.autostart || (async () => ({ supported: false })))(L, true).catch((e) => ({ supported: true, enabled: false, error: e.message }));
+    if (auto && auto.enabled) saveSettings(L, { autostart: true });
   }
   let seller = null;
   if (sell && !(auto && auto.enabled)) {
@@ -471,7 +471,7 @@ export async function confirmSetup(L, b = {}, deps = {}) {
   finish(L);
   const funding = deps.fund === false ? { started: false } : startBackgroundFunding(L, deps);
   const s = settings(L);
-  return { done: true, mode: s.mode, payoutAddress: s.payoutAddress, created: created ? created.created : {}, wallets: { seller: w.seller.exists() ? await w.seller.address() : null, buyer: w.buyer.exists() ? await w.buyer.address() : null }, ownerPassphraseSet: ownerPassphraseSet(L), mcp: { file: mcp.file, changed: mcp.changed }, autostart: auto, seller, funding, next: "Restart LM Studio (or switch compute-on-demand on in the Program panel), then ask your chat to use compute-on-demand." };
+  return { done: true, mode: s.mode, payoutAddress: s.payoutAddress, created: created ? created.created : {}, wallets: { seller: w.seller.exists() ? await w.seller.address() : null, buyer: w.buyer.exists() ? await w.buyer.address() : null }, buyerCaps: w.buyer.exists() ? w.buyer.policy().caps : (b.caps ? buyerCaps(b.caps) : DEFAULT_BUYER_CAPS), ownerPassphraseSet: ownerPassphraseSet(L), mcp: { file: mcp.file, changed: mcp.changed }, autostart: auto, seller, funding, next: "Restart LM Studio (or switch compute-on-demand on in the Program panel), then ask your chat to use compute-on-demand." };
 }
 
 const SC_START = SC.start;

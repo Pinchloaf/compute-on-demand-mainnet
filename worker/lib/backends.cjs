@@ -38,7 +38,7 @@ async function probeComfy(cfg, config) {
     if (upscalers.length) features.push("upscale");
     const rembgNode = cfg.rembgNode && info[cfg.rembgNode] ? cfg.rembgNode : REMBG_CLASSES.find((c) => info[c]);
     if (rembgNode) features.push("rembg");
-    return { ok: checkpoints.length > 0 || upscalers.length > 0, models: checkpoints, loras, upscaleModels: upscalers, features, rembgNode: rembgNode || null };
+    return { ok: checkpoints.length > 0 || upscalers.length > 0 || !!rembgNode, models: checkpoints, loras, upscaleModels: upscalers, features, rembgNode: rembgNode || null };
   } catch (e) {
     return { ok: false, reason: e.message };
   }
@@ -66,10 +66,17 @@ async function probeLmStudio(cfg, config) {
     // "G:\\models\\x.gguf"). Offers and DHT keys must not carry the OS user name or disk layout, so a path id is
     // advertised by its file name and mapped back (aliases) when the backend is called.
     const aliases = {};
-    const models = (j.data || []).map((m) => m.id).filter((id) => !/embed/i.test(id)).map((id) => {
-      if (typeof id !== "string" || !isPathId(id)) return id;
+    const rawIds = (j.data || []).map((m) => m && m.id).filter((id) => typeof id === "string" && id);
+    const embedBase = (id) => /embed/i.test(String(id).split(/[\\/]/).pop() || "");
+    const literals = new Set(rawIds.filter((id) => !isPathId(id)));
+    const models = rawIds.filter((id) => !embedBase(id)).map((id) => {
+      if (!isPathId(id)) return id;
       let pub = id.split(/[\\/]/).pop() || "model";
-      for (let i = 2; aliases[pub] && aliases[pub] !== id; i++) pub = id.split(/[\\/]/).pop() + "~" + i;
+      // A literal id such as chat.gguf keeps that name; a path alias must not steal it.
+      if (literals.has(pub) || (aliases[pub] && aliases[pub] !== id)) {
+        const stem = pub;
+        for (let i = 2; literals.has(pub) || (aliases[pub] && aliases[pub] !== id); i++) pub = stem + "~" + i;
+      }
       aliases[pub] = id;
       return pub;
     });
@@ -96,11 +103,6 @@ async function probeLmStudio(cfg, config) {
       // older LM Studio / other OpenAI-compatible servers: ids only
     }
     const allowJit = cfg.allowJitLoad === true || process.env.COD_LMS_ALLOW_JIT === "1";
-    if (!allowJit && notLoaded.size) {
-      const kept = models.filter((id) => !notLoaded.has(id));
-      models.length = 0;
-      models.push(...kept);
-    }
     // BUG-008: Ollama's native /api/tags reports details.parameter_size ("0.5B", "1.7B"). Use it when present; the
     // model id parser (models.js paramsB) remains the fallback for every other server.
     if (/ollama/i.test(server || "") || models.some((id) => /:[\w.-]+$/.test(id) && !/[\\/]/.test(id))) {
@@ -108,30 +110,50 @@ async function probeLmStudio(cfg, config) {
         const tags = await getJson(base + "/api/tags", 3000, hdr);
         for (const m of (tags && tags.models) || []) {
           const id = m && (m.name || m.model);
+          if (!id) continue;
           const ps = m && m.details && m.details.parameter_size;
-          if (!id || typeof ps !== "string") continue;
+          const quant = m && m.details && m.details.quantization_level;
           const key = realToPub[id] || id;
-          details[key] = { ...(details[key] || {}), parameterSize: ps, quant: (details[key] && details[key].quant) || (m.details && m.details.quantization_level) || null };
+          details[key] = { ...(details[key] || {}), ...(typeof ps === "string" ? { parameterSize: ps } : {}), quant: (details[key] && details[key].quant) || quant || null };
         }
-        if (Object.values(details).some((d) => d.parameterSize)) server = server || "Ollama";
+        if (Object.values(details).some((d) => d.parameterSize || d.quant)) server = server || "Ollama";
       } catch {
         // not Ollama, or /api/tags unavailable: fall back to the id
       }
     }
-    let loadedContext = null; // llama.cpp: n_ctx of one slot (prompt + completion must fit)
-    let slots = null; // llama.cpp: parallel decoding slots (total_slots), the backend's real parallelism
-    if (!Object.values(details).some((d) => d.loadedContext)) {
+    // BUG-016: Ollama lists every downloaded model on /v1/models. Loaded models are on /api/ps.
+    if (/ollama/i.test(server || "") || models.some((id) => /:[\w.-]+$/.test(id) && !/[\\/]/.test(id))) {
       try {
-        const props = await getJson(base + "/props", 2000, hdr);
-        const n = Number(props && props.default_generation_settings && props.default_generation_settings.n_ctx);
-        if (n > 0) { loadedContext = n; server = server || "llama.cpp"; }
-        const ts = Number(props && props.total_slots);
-        if (ts > 0) slots = ts;
+        const ps = await getJson(base + "/api/ps", 3000, hdr);
+        const loaded = new Set(((ps && ps.models) || []).map((m) => m && (m.name || m.model)).filter(Boolean));
+        for (const id of models) {
+          const real = (aliases && aliases[id]) || id;
+          if (!loaded.has(id) && !loaded.has(real)) notLoaded.add(id);
+        }
       } catch {
-        // not llama-server
+        // /api/ps unavailable: keep the LM Studio loaded-only set
       }
     }
-    return { ok: models.length > 0, models, details, ...(Object.keys(aliases).length ? { aliases } : {}), server: server || "LLM server", loadedContext, slots, reason: models.length ? undefined : notLoaded.size && !allowJit ? `no chat model loaded (${notLoaded.size} downloaded but not loaded; load one in LM Studio, or set backends.lmstudio.allowJitLoad to let buyers load them)` : "no chat model loaded" };
+    if (!allowJit && notLoaded.size) {
+      const kept = models.filter((id) => !notLoaded.has(id));
+      models.length = 0;
+      models.push(...kept);
+    }
+    let loadedContext = null; // llama.cpp: n_ctx of one slot (prompt + completion must fit)
+    let slots = null; // llama.cpp: parallel decoding slots (total_slots), the backend's real parallelism
+    try {
+      const props = await getJson(base + "/props", 2000, hdr);
+      const n = Number(props && props.default_generation_settings && props.default_generation_settings.n_ctx);
+      if (n > 0) { loadedContext = n; server = server || "llama.cpp"; }
+      const ts = Number(props && props.total_slots);
+      if (ts > 0) slots = ts;
+    } catch {
+      // not llama-server
+    }
+    const unloadedHint = /ollama/i.test(server || "")
+      ? `no chat model loaded (${notLoaded.size} downloaded but not loaded; keep a model loaded with keep_alive, or set backends.lmstudio.allowJitLoad to let buyers load them)`
+      : `no chat model loaded (${notLoaded.size} downloaded but not loaded; load one in LM Studio, or set backends.lmstudio.allowJitLoad to let buyers load them)`;
+    return { ok: models.length > 0, models, details, ...(Object.keys(aliases).length ? { aliases } : {}), server: server || "LLM server", loadedContext, slots, reason: models.length ? undefined : notLoaded.size && !allowJit ? unloadedHint : "no chat model loaded" };
   } catch (e) {
     return { ok: false, reason: e.message };
   }
@@ -142,8 +164,10 @@ async function probeWhisper(cfg, config) {
     const base = checkUrl(cfg.url, config);
     const r = await fetch(base + "/v1/models", { signal: AbortSignal.timeout(5000) });
     if (!r.ok) throw Error("HTTP " + r.status);
-    const j = await r.json().catch(() => ({}));
-    const listed = (j.data || []).map((m) => m && m.id).filter((id) => typeof id === "string");
+    let j;
+    try { j = await r.json(); } catch { throw Error("Whisper /v1/models did not return JSON"); }
+    if (!j || typeof j !== "object") throw Error("Whisper /v1/models did not return JSON");
+    const listed = (j.data || []).map((m) => m && m.id).filter((id) => typeof id === "string" && id);
     const models = listed.length ? listed : [cfg.model || "whisper-1"];
     return { ok: true, models };
   } catch (e) {
@@ -271,7 +295,7 @@ function suggestConcurrency(backends, env = process.env) {
   if (!l.ok) return { value: 1, why: "no LLM backend" };
   const forced = Math.round(Number(env.COD_LMS_PARALLEL));
   if (forced >= 1) return { value: Math.min(8, forced), why: "COD_LMS_PARALLEL" };
-  if (l.slots > 1) return { value: Math.min(4, l.slots), why: `${l.server || "llama.cpp"} reports ${l.slots} parallel slots` };
+  if (l.slots >= 1) return { value: Math.min(4, l.slots), why: `${l.server || "llama.cpp"} reports ${l.slots} parallel slot${l.slots === 1 ? "" : "s"}` };
   return { value: 1, why: `${l.server || "LLM server"} does not report its parallelism (set COD_LMS_PARALLEL or --max-concurrent N)` };
 }
 

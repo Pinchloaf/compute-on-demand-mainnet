@@ -24,7 +24,7 @@ async function detect(config = {}) {
     ramGb: Math.round((os.totalmem() / 1024 ** 3) * 10) / 10,
     freeRamGb: require("./resources.cjs").freeRamGb(), // live (MemAvailable on Linux), fix-ops-w1
     gpus: g,
-    totalVramGb: Math.round(g.reduce((a, x) => a + x.vramGb, 0) * 10) / 10,
+    totalVramGb: Math.round(g.reduce((a, x) => a + (Number(x.vramMiB) > 0 ? x.vramMiB / 1024 : Number(x.vramBytes) > 0 ? x.vramBytes / 1024 ** 3 : Number(x.vramGb) || 0), 0) * 10) / 10,
   };
 }
 

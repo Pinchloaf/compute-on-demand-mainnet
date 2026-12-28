@@ -153,6 +153,8 @@ function renderUpdate() {
   $("updateBox").style.display = show ? "" : "none";
   if (!show) return;
   const decided = u.ownerDecision;
+  if (lastPendingVersion != null && u.pendingVersion !== lastPendingVersion) msg("updMsg", "");
+  lastPendingVersion = u.pendingVersion;
   $("updText").textContent = decided === "approve" ? "You approved release v" + u.pendingVersion + ". It is applied by the background seller." : decided === "decline" ? "You declined release v" + u.pendingVersion + ". It will not be installed." : u.staged ? "A new release was endorsed by governance and downloaded and checked. Approve it to install it, or decline." : "A new release was endorsed by governance, but it is not downloaded and checked yet, so it cannot be approved.";
   $("updTable").innerHTML = [["Installed release", "v" + esc(u.currentVersion)], ["New release", "v" + esc(u.pendingVersion)], ["Release hash", '<span class="mono">' + esc(u.releaseHash || "") + "</span>"]].map(([a, b]) => "<tr><td>" + a + "</td><td>" + b + "</td></tr>").join("");
   $("updPassWrap").style.display = D && D.ownerPassphraseSet ? "" : "none";
@@ -169,13 +171,20 @@ async function decideUpdate(decision) {
 $("updApprove").onclick = () => decideUpdate("approve");
 $("updDecline").onclick = () => decideUpdate("decline");
 // refresh the update prompt while the page is open (the background seller checks the chain)
+let lastPendingVersion = null;
 setInterval(async () => { try { if (!TOKEN) return; S = await api("GET", "/api/state"); renderUpdate(); } catch {} }, 30000);
-function modeText(m) { return m && m.buy && m.sell ? "Buy and sell" : m && m.sell ? "Sell only" : "Buy only"; }
+function modeText(m) { return m && m.buy && m.sell ? "Buy and sell" : m && m.sell ? "Sell only" : m && m.buy ? "Buy only" : "Choose buy, sell or both"; }
 function renderSummary() {
   const sell = $("mSell").checked, buy = $("mBuy").checked;
   const L = D.sellerLimits, c = D.buyerCaps;
   const rows = [];
-  rows.push(["LM Studio", D.lmStudio.detected ? "found at " + esc(D.lmStudio.url) + (D.lmStudio.models.length ? " (loaded: " + D.lmStudio.models.map(esc).join(", ") + ")" : D.lmStudio.authRequired ? " (asks for an API token: add it under Customize / Advanced)" : "") : "not found" + (sell ? " (selling waits until its server runs)" : "")]);
+  const typed = ($("lmsUrl").value || "").trim();
+  const detectedUrl = D.lmStudio.url || "";
+  let lmsCell;
+  if (typed && detectedUrl && typed !== detectedUrl) lmsCell = "edited to " + esc(typed) + " (not probed yet)";
+  else if (D.lmStudio.detected) lmsCell = (D.lmStudio.ok ? "found at " : "reachable at ") + esc(detectedUrl || typed) + (D.lmStudio.models.length ? " (loaded: " + D.lmStudio.models.map(esc).join(", ") + ")" : D.lmStudio.authRequired ? " (asks for an API token: add it under Customize / Advanced)" : D.lmStudio.hint ? " (" + esc(D.lmStudio.hint) + ")" : " (no chat model loaded)");
+  else lmsCell = "not found" + (sell ? " (selling waits until its server runs)" : "") + (D.lmStudio.hint ? " — " + esc(D.lmStudio.hint) : "");
+  rows.push(["LM Studio", lmsCell]);
   rows.push(["Mode", esc(modeText({ buy, sell })) + (D.modeAuto && !D.configured ? ' <span class="small">(automatic: buy and sell when LM Studio is running, otherwise buy only)</span>' : "")]);
   if (buy) rows.push(["Your chat can spend", "up to $" + esc($("capDay").value || c.dailySpendCapUsd) + " per day, $" + esc($("capJob").value || c.maxJobUsd) + " per job, $" + esc($("capAllow").value || c.allowanceCapUsd) + " approved for escrow (" + (isMainnet() ? "real USDC" : "test USDC") + ")"]);
   if (sell) rows.push(["Selling", esc((L.allowedJobTypes || []).join(" + ")) + ", at most " + esc(L.maxConcurrentJobs) + " job at a time, " + esc(L.maxJobsPerDay) + " jobs per day, lowest price " + esc(L.minAskRatio) + "x list price"]);
@@ -189,7 +198,7 @@ async function load() {
   applyNetworkText();
   renderUpdate();
   $("mBuy").checked = !!D.mode.buy; $("mSell").checked = !!D.mode.sell;
-  if (D.lmStudio.url) $("lmsUrl").value = D.lmStudio.url;
+  $("lmsUrl").value = D.lmStudio.url || "";
   $("capDay").value = D.buyerCaps.dailySpendCapUsd; $("capJob").value = D.buyerCaps.maxJobUsd; $("capAllow").value = D.buyerCaps.allowanceCapUsd;
   $("autoL").style.display = D.autostartSupported ? "" : "none";
   $("auto").checked = D.autostart !== false;
@@ -204,7 +213,7 @@ async function load() {
   $("existPassBox").style.display = D.ownerPassphraseSet ? "" : "none";
   renderSummary();
 }
-["mBuy", "mSell", "capDay", "capJob", "capAllow"].forEach((id) => $(id).addEventListener("input", renderSummary));
+["mBuy", "mSell", "capDay", "capJob", "capAllow", "lmsUrl"].forEach((id) => $(id).addEventListener("input", renderSummary));
 $("confirm").onclick = async () => {
   msg("msg", "Setting up...", "info"); $("confirm").disabled = true;
   try {
@@ -217,6 +226,7 @@ $("confirm").onclick = async () => {
     if (D.ownerPassphraseSet && $("existPass").value) body.existingPassphrase = $("existPass").value;
     const r = await api("POST", "/api/confirm", body);
     $("pass").value = $("pass2").value = $("existPass").value = "";
+    msg("msg", "");
     showDone(r);
   } catch (e) { msg("msg", e.message); }
   $("confirm").disabled = false;
@@ -230,14 +240,36 @@ function showDone(r) {
     "<br>LM Studio connection: " + esc((r.mcp && r.mcp.file) || "") + "</p>";
   $("newPassWrap").style.display = r.ownerPassphraseSet ? "none" : "";
   $("ownerWrap").style.display = r.ownerPassphraseSet ? "" : "none";
-  const c = D ? D.buyerCaps : {};
+  const c = r.buyerCaps || { dailySpendCapUsd: $("capDay").value, maxJobUsd: $("capJob").value, allowanceCapUsd: $("capAllow").value };
   $("oDay").value = c.dailySpendCapUsd ?? ""; $("oJob").value = c.maxJobUsd ?? ""; $("oAllow").value = c.allowanceCapUsd ?? "";
+  const hasBuyer = !!(r.wallets && r.wallets.buyer);
+  $("oCapBtn").disabled = !hasBuyer;
+  $("oDay").disabled = $("oJob").disabled = $("oAllow").disabled = !hasBuyer;
+}
+function renderDoneAddress(addr) {
+  if (!$("doneText") || !addr) return;
+  $("doneText").innerHTML = $("doneText").innerHTML.replace(/Withdraw address: <span class="mono">[^<]*<\/span>/, "Withdraw address: <span class=\"mono\">" + esc(addr) + "</span>");
 }
 $("npBtn").onclick = async () => { try { await api("POST", "/api/owner/passphrase", { passphrase: $("np1").value, passphrase2: $("np2").value }); $("np1").value = $("np2").value = ""; $("newPassWrap").style.display = "none"; $("ownerWrap").style.display = ""; msg("oMsg", "Owner passphrase created.", "ok"); } catch (e) { msg("oMsg", e.message); } };
-$("oPayBtn").onclick = async () => { try { await api("POST", "/api/owner/payout", { address: $("oPay").value, passphrase: $("oPass").value }); msg("oMsg", "Withdraw address changed.", "ok"); } catch (e) { msg("oMsg", e.message); } };
+$("oPayBtn").onclick = async () => { try { const addr = $("oPay").value; await api("POST", "/api/owner/payout", { address: addr, passphrase: $("oPass").value }); renderDoneAddress(addr); msg("oMsg", "Withdraw address changed.", "ok"); } catch (e) { msg("oMsg", e.message); } };
 $("oCapBtn").onclick = async () => { try { await api("POST", "/api/owner/caps", { passphrase: $("oPass").value, dailySpendCapUsd: $("oDay").value, maxJobUsd: $("oJob").value, allowanceCapUsd: $("oAllow").value }); msg("oMsg", "Spending limits changed.", "ok"); } catch (e) { msg("oMsg", e.message); } };
-$("again").onclick = async () => { $("doneBox").style.display = "none"; $("main").style.display = ""; await load(); };
-$("finish").onclick = async () => { await api("POST", "/api/finish", {}).catch(() => {}); document.querySelector("main").innerHTML = "<h1>Done</h1><p>You can close this tab. Restart LM Studio and start chatting.</p>"; };
+$("again").onclick = async () => {
+  try {
+    $("doneBox").style.display = "none"; $("main").style.display = "";
+    await load();
+    msg("msg", "");
+    $("confirm").disabled = false;
+  } catch (e) {
+    $("doneBox").style.display = ""; $("main").style.display = "none";
+    msg("oMsg", e.message);
+  }
+};
+$("finish").onclick = async () => {
+  try {
+    await api("POST", "/api/finish", {});
+    document.querySelector("main").innerHTML = "<h1>Done</h1><p>You can close this tab. Restart LM Studio and start chatting.</p>";
+  } catch (e) { msg("oMsg", e.message); }
+};
 (async () => {
   if (!TOKEN) { document.querySelector("main").innerHTML = "<p>Open the setup from the Start menu (Compute on Demand Setup).</p>"; return; }
   try {

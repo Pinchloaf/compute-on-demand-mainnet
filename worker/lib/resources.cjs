@@ -39,10 +39,10 @@ function freeRamGb(env = process.env) {
   if (p) {
     try {
       const m = fs.readFileSync(p, "utf8").match(/^MemAvailable:\s+(\d+)\s*kB/m);
-      if (m) return r1(Number(m[1]) / 1024 ** 2);
+      if (m) return Number(m[1]) / 1024 ** 2;
     } catch {}
   }
-  return r1(os.freemem() / 1024 ** 3);
+  return os.freemem() / 1024 ** 3;
 }
 /** Live reading: { at, freeRamGb, totalRamGb, gpus: [{ vendor, index, name, vramGb, vramFreeGb }] }. */
 async function snapshot({ env = process.env, nvidiaSmi, listGpus = (o) => GPU.listGpus(o) } = {}) {
@@ -58,12 +58,12 @@ const sumPending = (pending, k) => (pending || []).reduce((a, p) => a + (Number(
 function fitJob(tool, snap, set, pending = []) {
   if (!set.enabled || !snap) return null;
   const need = set.needs[tool] || { ramGb: 0.5, vramGb: 0 };
-  const ramLeft = snap.freeRamGb - sumPending(pending, "ramGb") - set.ramMarginGb;
   const why = [];
-  if (need.ramGb > 0 && ramLeft < need.ramGb) why.push("insufficient free RAM: " + tool + " needs " + need.ramGb + " GB + " + set.ramMarginGb + " GB margin, " + r1(Math.max(0, snap.freeRamGb - sumPending(pending, "ramGb"))) + " GB free");
+  const fits = (free, needGb, margin) => free + 1e-9 >= needGb + margin;
+  if (need.ramGb > 0 && !fits(snap.freeRamGb - sumPending(pending, "ramGb"), need.ramGb, set.ramMarginGb)) why.push("insufficient free RAM: " + tool + " needs " + need.ramGb + " GB + " + set.ramMarginGb + " GB margin, " + r1(Math.max(0, snap.freeRamGb - sumPending(pending, "ramGb"))) + " GB free");
   if (need.vramGb > 0 && snap.gpus && snap.gpus.length) {
     const best = Math.max(...snap.gpus.map((g) => Number(g.vramFreeGb) || 0)) - sumPending(pending, "vramGb");
-    if (best - set.vramMarginGb < need.vramGb) why.push("insufficient free VRAM: " + tool + " needs " + need.vramGb + " GB + " + set.vramMarginGb + " GB margin, " + r1(Math.max(0, best)) + " GB free on the best GPU");
+    if (!fits(best, need.vramGb, set.vramMarginGb)) why.push("insufficient free VRAM: " + tool + " needs " + need.vramGb + " GB + " + set.vramMarginGb + " GB margin, " + r1(Math.max(0, best)) + " GB free on the best GPU");
   }
   return why.length ? "busy (" + why.join("; ") + ")" : null;
 }
@@ -72,9 +72,10 @@ function fitSession(spec, snap, set, { tmpfsDisk = false, pending = [] } = {}) {
   if (!set.enabled || !snap || !spec) return null;
   const ram = Number(spec.ram_gb || 0) + (tmpfsDisk ? Number(spec.disk_gb || 0) : 0);
   const free = snap.freeRamGb - sumPending(pending, "ramGb");
-  if (free - set.ramMarginGb < ram) return "busy (insufficient free RAM: the session needs " + ram + " GB + " + set.ramMarginGb + " GB margin, " + r1(Math.max(0, free)) + " GB free)";
+  if (free + 1e-9 < ram + set.ramMarginGb) return "busy (insufficient free RAM: the session needs " + ram + " GB + " + set.ramMarginGb + " GB margin, " + r1(Math.max(0, free)) + " GB free)";
   if (spec.gpus > 0) {
-    const ok = (snap.gpus || []).filter((g) => (Number(g.vramFreeGb) || 0) - set.vramMarginGb >= set.sessionMinVramGb);
+    const pendingVram = sumPending(pending, "vramGb");
+    const ok = (snap.gpus || []).filter((g) => (Number(g.vramFreeGb) || 0) - pendingVram + 1e-9 >= set.sessionMinVramGb + set.vramMarginGb);
     if (ok.length < spec.gpus) return "busy (insufficient free VRAM: the session needs " + spec.gpus + " GPU(s) with " + set.sessionMinVramGb + " GB + " + set.vramMarginGb + " GB margin free; " + ((snap.gpus || []).map((g) => g.name + " " + g.vramFreeGb + " GB free").join(", ") || "no GPU") + ")";
   }
   return null;

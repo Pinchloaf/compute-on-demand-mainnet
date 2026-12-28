@@ -31,19 +31,29 @@ export class ResultStore {
     this.mem = new Map();
   }
 
-  get(id) {
-    if (id == null || id === "") return null;
-    const key = String(id);
-    if (this.mem.has(key)) return this.mem.get(key);
-    const safe = safeResultId(key);
+  #readDisk(id) {
+    const safe = safeResultId(id);
     if (!safe) return null;
     try {
-      const rec = JSON.parse(fs.readFileSync(path.join(this.dir, safe + ".json"), "utf8"));
-      this.#index(rec);
-      return rec;
+      return JSON.parse(fs.readFileSync(path.join(this.dir, safe + ".json"), "utf8"));
     } catch {
       return null;
     }
+  }
+
+  get(id) {
+    if (id == null || id === "") return null;
+    const key = String(id);
+    const cached = this.mem.get(key) || null;
+    const disk = this.#readDisk(key);
+    if (disk) {
+      // Another ResultStore in this process (or a later writer) may have finished the job.
+      if (!cached || (disk.updatedAt || 0) >= (cached.updatedAt || 0)) {
+        this.#index(disk);
+        return disk;
+      }
+    }
+    return cached;
   }
 
   /** Records of escrowed jobs that have not reached a final state (Paid / Refunded / Resolved / Challenged), newest first. */
@@ -55,7 +65,7 @@ export class ResultStore {
       return [];
     }
     const out = new Map();
-    for (const f of files.slice(-5000)) {
+    for (const f of files) {
       try {
         const rec = JSON.parse(fs.readFileSync(path.join(this.dir, f), "utf8"));
         if (rec && rec.jobId != null && rec.jobId !== "" && !["Paid", "Refunded", "Resolved", "Challenged", "Committed", "unfilled"].includes(rec.status)) out.set(String(rec.jobId), rec);
@@ -66,9 +76,9 @@ export class ResultStore {
 
   put(partial) {
     const prev =
-      (partial.runId && this.mem.get(partial.runId)) ||
-      (partial.jobId != null && this.mem.get(String(partial.jobId))) ||
-      (partial.bidId && this.mem.get(partial.bidId)) ||
+      (partial.runId && (this.get(partial.runId) || this.mem.get(partial.runId))) ||
+      (partial.jobId != null && (this.get(String(partial.jobId)) || this.mem.get(String(partial.jobId)))) ||
+      (partial.bidId && (this.get(partial.bidId) || this.mem.get(partial.bidId))) ||
       {};
     const rec = { ...prev, ...partial, updatedAt: Date.now() };
     if (!rec.startedAt) rec.startedAt = Date.now();
@@ -113,13 +123,17 @@ export async function waitFor(promise, waitMs, snapshot = () => ({ status: "runn
   // Background work that fails after we've returned must never become an unhandled rejection (that exits
   // the node). Callers store the error (job_result reads it); here it only needs a handler, on every path.
   Promise.resolve(promise).catch(() => {});
-  if (waitMs <= 0) return { timedOut: true, value: snapshot() };
+  const snap = () => snapshot();
+  if (waitMs <= 0) return { timedOut: true, value: snap() };
   let timer;
   try {
     return await Promise.race([
       Promise.resolve(promise).then((value) => ({ timedOut: false, value })),
-      new Promise((resolve) => {
-        timer = setTimeout(() => resolve({ timedOut: true, value: snapshot() }), waitMs);
+      new Promise((resolve, reject) => {
+        timer = setTimeout(() => {
+          try { resolve({ timedOut: true, value: snap() }); }
+          catch (e) { reject(e); }
+        }, waitMs);
       }),
     ]);
   } finally {

@@ -260,10 +260,11 @@ export class MarketBook {
     const b = this.bids.get(m.bidId);
     if (b) b.status = "filled";
     this.rawFills.push(m);
-    if (this.rawFills.length > this.maxBids) this.rawFills.splice(0, this.rawFills.length - this.maxBids); // R8-1 cap (unverified books)
     this.fills.push({ bidId: m.bidId, tool: m.tool, model: typeof m.model === "string" ? m.model : null, priceUsd: m.priceUsd, refUsd, ratio: refUsd > 0 ? m.priceUsd / refUsd : 1, ts: m.ts, provider: m.provider, buyer: m.wallet, jobId: String(m.jobId), key });
+    this.fills.sort((a, b) => a.ts - b.ts);
+    this.rawFills.sort((a, b) => a.ts - b.ts);
     if (this.fills.length > this.maxBids) this.fills.splice(0, this.fills.length - this.maxBids);
-    if (historic || this.verifyFill) this.fills.sort((a, b) => a.ts - b.ts), this.rawFills.sort((a, b) => a.ts - b.ts);
+    if (this.rawFills.length > this.maxBids) this.rawFills.splice(0, this.rawFills.length - this.maxBids); // R8-1 cap (unverified books)
   }
   prune() {
     const now = Date.now();
@@ -282,9 +283,9 @@ export class MarketBook {
   }
   /** Asks for a tool (optionally only providers offering an exact model; per-model asks win). */
   asksFor(tool, { trustedOnly = false, model = null, includeStale = false } = {}) {
-    const all = [...this.asks.values()]
-      .filter((a) => (!trustedOnly || a.trusted) && a.ratios[tool] != null && (!model || ((a.models || {})[tool] || []).includes(model)))
-      .map((a) => ({ ...a, ratio: (model && a.ratios[`${tool}@${model}`]) ?? a.ratios[tool] }));
+    const all = [...this.asks.entries()]
+      .filter(([, a]) => (!trustedOnly || a.trusted) && a.ratios[tool] != null && (!model || ((a.models || {})[tool] || []).includes(model)))
+      .map(([peerId, a]) => ({ ...a, peerId, ratio: (model && a.ratios[`${tool}@${model}`]) ?? a.ratios[tool] }));
     if (includeStale) return all;
     // Phase2 L-26 (LAN test): asks of providers that went offline stay in the book for 10 min (and a new node gets them in the
     // starter's snapshot). Quotes priced off those dead, cheaper asks, so every default bid landed BELOW every live ask and came
@@ -317,7 +318,7 @@ export class MarketBook {
         bestAskRatio: this.bestAskRatio(t, { model }),
         providersAsking: this.asksFor(t, { model }).length,
         medianFillRatio: f24.length ? round6(median(f24.map((f) => f.ratio))) : null,
-        lastFillUsd: f24.length ? f24[f24.length - 1].priceUsd : null,
+        lastFillUsd: f24.length ? [...f24].sort((a, b) => a.ts - b.ts)[f24.length - 1].priceUsd : null,
         fills1h: f1.length,
         fills24h: f24.length,
         volume24hUsd: round6(f24.reduce((s, f) => s + f.priceUsd, 0)),
@@ -325,7 +326,7 @@ export class MarketBook {
       };
       if (model) out[t].model = model;
       // per exact model (LLM / image checkpoint / transcription model)
-      const ids = new Set([...all24.map((f) => f.model).filter(Boolean), ...[...this.asks.values()].flatMap((a) => (a.models || {})[t] || [])]);
+      const ids = new Set([...all24.map((f) => f.model).filter(Boolean), ...[...this.asks.values()].flatMap((a) => (a.models || {})[t] || []), ...this.openBids(t).map((b) => (b.want && b.want.model) || (b.price && b.price.model)).filter(Boolean)]);
       if (!model && ids.size) {
         out[t].byModel = {};
         for (const id of ids) {

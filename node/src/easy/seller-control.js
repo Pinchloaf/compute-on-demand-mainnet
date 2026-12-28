@@ -64,7 +64,7 @@ export function status(L) {
     paused: !!c.paused,
     stopped: !!c.stopped,
     lmStudio: st.lmStudio || null,
-    modelsOffered: st.models || [],
+    modelsOffered: state === "stopped" || state === "not_running" || state === "not_set_up" ? [] : (st.models || []),
     wallet: st.wallet || null,
     peerId: st.peerId || null,
     listen: st.listen || null,

@@ -37,6 +37,6 @@ export async function detect({ url, apiKey, ports = DEFAULT_PORTS, probeFn } = {
   return {
     found,
     best: best && (best.ok || best.authRequired || !best.offline) ? best : null,
-    hint: best && best.ok ? null : best && best.authRequired ? best.reason : best && !best.offline ? `LM Studio answered but: ${best.reason}` : "LM Studio's server is not running. In LM Studio open the Developer tab, load a chat model and click Start Server, then press Detect again.",
+    hint: best && best.ok ? null : best && best.authRequired ? best.reason : best && !best.offline ? `LM Studio answered but: ${best.reason}` : "LM Studio's server is not running. In LM Studio open the Developer tab, load a chat model and click Start Server, then reload this page.",
   };
 }

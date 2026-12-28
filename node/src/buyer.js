@@ -363,11 +363,13 @@ export class Buyer {
   async marketStats(tool, o) {
     const stats = this.book.stats(tool, o);
     if (!this.quality.enabled) return stats;
-    const asks = [...this.book.asks.entries()].filter(([, a]) => !tool || a.ratios[tool] != null);
-    const qs = await this.quality.many(asks.map(([, a]) => a.wallet));
-    const providers = asks.map(([peerId, a]) => {
+    const model = o && o.model ? o.model : null;
+    const live = tool ? this.book.asksFor(tool, { model }) : [...this.book.asks.entries()].map(([peerId, a]) => ({ ...a, peerId }));
+    const qs = await this.quality.many(live.map((a) => a.wallet));
+    const providers = live.map((a) => {
       const q = qs.get(String(a.wallet).toLowerCase()) || null;
-      return { peerId, wallet: a.wallet, trusted: !!a.trusted, askRatio: tool ? a.ratios[tool] : undefined, quality: q, rankFactor: Math.round(rankFactor(q) * 1000) / 1000, blocked: this.prefs.blocked(a.wallet, peerId) };
+      const askRatio = tool ? (a.ratio ?? (model && a.ratios[`${tool}@${model}`]) ?? a.ratios[tool]) : undefined;
+      return { peerId: a.peerId, wallet: a.wallet, trusted: !!a.trusted, askRatio, quality: q, rankFactor: Math.round(rankFactor(q) * 1000) / 1000, blocked: this.prefs.blocked(a.wallet, a.peerId) };
     }).sort((x, y) => x.blocked - y.blocked || x.rankFactor - y.rankFactor);
     return { ...stats, quality: { prefs: this.prefs.get(), params: await this.quality.params().catch(() => null), providers } };
   }

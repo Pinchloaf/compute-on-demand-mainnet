@@ -21,12 +21,17 @@ export function slug(id) {
 const FAMILIES = ["qwen", "llama", "mistral", "mixtral", "gemma", "phi", "deepseek", "command-r", "yi", "falcon", "gpt-oss"];
 export function llmFamily(id, arch) {
   const s = String(id).toLowerCase();
-  return FAMILIES.find((f) => s.includes(f)) || (arch ? String(arch).replace(/\d+$/, "") : "unknown");
+  // Publisher prefixes such as mistralai/ must not hide the basename family (Mixtral).
+  const base = s.split(/[\\/]/).pop() || s;
+  const hit = FAMILIES.find((f) => base.includes(f)) || FAMILIES.find((f) => s.includes(f));
+  if (hit) return hit;
+  if (arch) return String(arch).toLowerCase().replace(/\d+$/, "") || "unknown";
+  return "unknown";
 }
 /** "qwen2.5-7b-instruct" -> 7, "llama-3.2-1b" -> 1, "mixtral-8x7b" -> 56. */
 export function paramsB(id) {
   const s = String(id).toLowerCase();
-  const moe = s.match(/(\d+)x(\d+(?:\.\d+)?)b\b/);
+  const moe = s.match(/(\d+)x(\d+(?:\.\d+)?)b(?:\b|[-_:]|$)/);
   if (moe) return Number(moe[1]) * Number(moe[2]);
   // chenyiheng162-byte (BUG-008): Ollama ids separate the tag with ':' (qwen2.5:0.5b), and a '.' between two digits is a
   // version separator (qwen2.5), not a size prefix. So ':' is a prefix, and '.' only counts when no digit precedes it.
@@ -38,16 +43,23 @@ export function paramsFromSize(ps) {
   const m = /^\s*(\d+(?:\.\d+)?)\s*([bm])\s*$/i.exec(String(ps ?? ""));
   if (!m) return null;
   const n = Number(m[1]);
-  return m[2].toLowerCase() === "m" ? Math.round(n) / 1000 : n;
+  return m[2].toLowerCase() === "m" ? Math.round(n * 1e6) / 1e9 : n;
 }
-const quantFromId = (id) => (String(id).match(/\b(q\d(?:_[a-z0-9]+)*|f16|fp16|bf16|int4|int8|awq|gptq)\b/i) || [])[1]?.toUpperCase() || null;
+const QUANT_TOKEN = /(?:^|[-_.])((?:IQ\d(?:_(?:XXS|XS|S|M|NL))?)|(?:Q\d(?:_K(?:_[MSL])?|_[01])?)|F16|FP16|BF16|INT4|INT8|AWQ|GPTQ)(?=$|[-_.])/i;
+const quantFromId = (id) => (String(id).match(QUANT_TOKEN) || [])[1]?.toUpperCase() || null;
 export function imageFamily(id) {
   const s = String(id).toLowerCase();
   if (s.includes("flux")) return "flux";
-  if (/sd3|sd_3|stable-diffusion-3/.test(s)) return "sd3";
+  if (/sd-?3|sd_3|stable-diffusion-3/.test(s)) return "sd3";
   if (/xl|sdxl|pony|illustrious/.test(s)) return "sdxl";
   return "sd1.5";
 }
+const FILE_EXT = /\.(safetensors|ckpt|gguf|pt|pth|bin)$/i;
+const ctxTokens = (n) => {
+  const k = n / 1024;
+  const rounded = Math.round(k * 10) / 10;
+  return (Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1).replace(/\.0$/, "")) + "k ctx";
+};
 const MAX_RES = { flux: 1536, sd3: 1536, sdxl: 1536, "sd1.5": 768 };
 
 /**
@@ -62,7 +74,9 @@ export function modelCatalog(backends = {}, config = {}, perf = {}) {
   if (lm.ok) {
     for (const id of only("lmstudio", lm.models || [])) {
       const d = (lm.details || {})[id] || {};
-      out.llm.push({ id, family: llmFamily(id, d.arch), paramsB: paramsFromSize(d.parameterSize) ?? paramsB(id), quant: d.quant || quantFromId(id), contextLength: d.contextLength || null, tokensPerSec: perf[id] != null ? Math.round(perf[id] * 10) / 10 : null });
+      // Match the worker: loaded window first, then the slot window, then the theoretical maximum.
+      const contextLength = Number(d.loadedContext) || Number(lm.loadedContext) || Number(d.contextLength) || null;
+      out.llm.push({ id, family: llmFamily(id, d.arch), paramsB: paramsFromSize(d.parameterSize) ?? paramsB(id), quant: d.quant || quantFromId(id), contextLength, tokensPerSec: perf[id] != null ? Math.round(perf[id] * 10) / 10 : null });
     }
   }
   const cf = backends.comfyui || {};
@@ -98,8 +112,11 @@ export function normalizeWant(w = {}) {
 /** Does a model entry satisfy the constraint? Returns null or a reason string. */
 export function unmet(m, want = {}) {
   if (!m) return "no model";
-  if (want.model && m.id !== want.model && slug(m.id) !== slug(want.model)) return `model ${m.id} != ${want.model}`;
-  if (want.family && m.family !== want.family) return `family ${m.family} != ${want.family}`;
+  if (want.model && m.id !== want.model) {
+    // An explicit filename keeps its extension; slug matching is only for discovery ids.
+    if (FILE_EXT.test(want.model) || FILE_EXT.test(m.id) || slug(m.id) !== slug(want.model)) return `model ${m.id} != ${want.model}`;
+  }
+  if (want.family && String(m.family || "").toLowerCase() !== want.family) return `family ${m.family} != ${want.family}`;
   if (want.quant && String(m.quant || "").toUpperCase() !== want.quant) return `quant ${m.quant} != ${want.quant}`;
   if (want.minParamsB && !(m.paramsB >= want.minParamsB)) return `params ${m.paramsB ?? "?"}B < ${want.minParamsB}B`;
   if (want.minContext && !(m.contextLength >= want.minContext)) return `context ${m.contextLength ?? "?"} < ${want.minContext}`;
@@ -129,8 +146,8 @@ export function pickModel(catalog, tool, args = {}, want = {}, defaults = {}) {
 /** Short label for logs / the dashboard. */
 export function modelLabel(m) {
   if (!m) return "";
-  if (m.paramsB != null || m.contextLength) return `${m.id} (${[m.paramsB != null ? m.paramsB + "B" : null, m.quant, m.contextLength ? Math.round(m.contextLength / 1024) + "k ctx" : null, m.tokensPerSec ? m.tokensPerSec + " tok/s" : null].filter(Boolean).join(", ")})`;
-  if (m.family) return `${m.id} (${m.family}, max ${m.maxResolution}px${m.loras && m.loras.length ? ", LoRAs: " + m.loras.join(" ") : ""})`;
+  if (m.maxResolution != null) return `${m.id} (${m.family || "image"}, max ${m.maxResolution}px${m.loras && m.loras.length ? ", LoRAs: " + m.loras.join(" ") : ""})`;
+  if (m.paramsB != null || m.contextLength || m.quant || m.family) return `${m.id} (${[m.family, m.paramsB != null ? m.paramsB + "B" : null, m.quant, m.contextLength ? ctxTokens(m.contextLength) : null, m.tokensPerSec ? m.tokensPerSec + " tok/s" : null].filter(Boolean).join(", ")})`;
   return m.id;
 }
 
