@@ -725,7 +725,9 @@ export function createOpenAiProxy({
     const created = Math.floor(Date.now() / 1000);
     let sseStarted = false;
     let keepaliveTimer = null;
-    let streamedAnyDelta = false;
+    let emittedVisible = false;
+    let streamedText = "";
+    const streamedTools = new Map(); // index -> { id, type, name, arguments }
     let sentRoleChunk = false;
 
     const startSse = () => {
@@ -747,20 +749,51 @@ export function createOpenAiProxy({
       if (keepaliveTimer) { clearInterval(keepaliveTimer); keepaliveTimer = null; }
     };
 
-    const onDelta = wantStream ? (delta) => {
-      if (res.writableEnded || res.destroyed) return;
+    const emitProgressComment = (p) => {
+      if (!wantStream || res.writableEnded || res.destroyed) return;
       if (!sseStarted) startSse();
-      streamedAnyDelta = true;
+      const phase = p && typeof p.phase === "string" ? p.phase : "running";
+      const pct = p && Number.isFinite(Number(p.pct)) ? " " + Math.round(Number(p.pct)) + "%" : "";
+      const tok = p && Number.isFinite(Number(p.tokens)) ? " " + Math.round(Number(p.tokens)) + "tok" : "";
+      res.write(`: cod progress ${phase}${pct}${tok}\n\n`);
+    };
+
+    const onProgress = wantStream ? (p) => emitProgressComment(p) : null;
+
+    const onDelta = wantStream ? (delta) => {
+      if (!delta || typeof delta !== "object" || res.writableEnded || res.destroyed) return;
+      if (delta.type === "progress") { emitProgressComment(delta); return; }
+      const outDelta = {};
+      if (typeof delta.content === "string" && delta.content) outDelta.content = delta.content;
+      if (Array.isArray(delta.tool_calls) && delta.tool_calls.length) {
+        const cleanTools = [];
+        for (const tc of delta.tool_calls) {
+          if (!tc || typeof tc !== "object") continue;
+          const idx = Number.isInteger(tc.index) && tc.index >= 0 ? tc.index : streamedTools.size;
+          const entry = { index: idx };
+          let cur = streamedTools.get(idx);
+          if (!cur) { cur = { id: "", type: "function", name: "", arguments: "" }; streamedTools.set(idx, cur); }
+          if (typeof tc.id === "string" && tc.id) { entry.id = tc.id; if (!cur.id) cur.id = tc.id; }
+          if (typeof tc.type === "string" && tc.type) { entry.type = tc.type; cur.type = tc.type; }
+          if (tc.function && typeof tc.function === "object") {
+            const fnOut = {};
+            if (typeof tc.function.name === "string" && tc.function.name) { fnOut.name = tc.function.name; cur.name += tc.function.name; }
+            if (typeof tc.function.arguments === "string" && tc.function.arguments) { fnOut.arguments = tc.function.arguments; cur.arguments += tc.function.arguments; }
+            if (Object.keys(fnOut).length) entry.function = fnOut;
+          }
+          if (entry.id || entry.function) cleanTools.push(entry);
+        }
+        if (cleanTools.length) outDelta.tool_calls = cleanTools;
+      }
+      if (!Object.keys(outDelta).length) return;
+      if (!sseStarted) startSse();
       if (!sentRoleChunk) {
         sentRoleChunk = true;
         sseEvent(res, { id: completionId, object: "chat.completion.chunk", created, model: spec.explicitModel || spec.requestedId, choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }] });
       }
-      const outDelta = {};
-      if (typeof delta.content === "string" && delta.content) outDelta.content = delta.content;
-      if (Array.isArray(delta.tool_calls) && delta.tool_calls.length) outDelta.tool_calls = delta.tool_calls;
-      if (Object.keys(outDelta).length) {
-        sseEvent(res, { id: completionId, object: "chat.completion.chunk", created, model: spec.explicitModel || spec.requestedId, choices: [{ index: 0, delta: outDelta, finish_reason: null }] });
-      }
+      emittedVisible = true;
+      if (outDelta.content) streamedText += outDelta.content;
+      sseEvent(res, { id: completionId, object: "chat.completion.chunk", created, model: spec.explicitModel || spec.requestedId, choices: [{ index: 0, delta: outDelta, finish_reason: null }] });
     } : null;
 
     if (wantStream) startSse();
@@ -775,6 +808,7 @@ export function createOpenAiProxy({
       release: true,
       asyncRelease,
       onDelta,
+      onProgress,
       onUpdate: noteJob,
       onReleaseError: (err) => {
         releaseErrors.push({ at: Date.now(), error: String(err && err.message || err) });
@@ -847,17 +881,73 @@ export function createOpenAiProxy({
         return sendJson(res, 200, toOpenAiCompletion({ id: completionId, created, model: finalModel, result: jobOut.result, cod: codMeta }));
       }
 
-      const hasResultTools = Array.isArray(jobOut.result.tool_calls) && jobOut.result.tool_calls.length > 0;
+      const finalText = typeof jobOut.result.text === "string" ? jobOut.result.text : "";
+      const finalTools = Array.isArray(jobOut.result.tool_calls) ? jobOut.result.tool_calls : [];
+      const hasResultTools = finalTools.length > 0;
       const finishReason = jobOut.result.finish_reason || (hasResultTools ? "tool_calls" : "stop");
-      if (!streamedAnyDelta) {
-        // Synthetic SSE fallback when host didn't stream live tokens.
-        sseEvent(res, { id: completionId, object: "chat.completion.chunk", created, model: finalModel, choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }] });
-        if (typeof jobOut.result.text === "string" && jobOut.result.text) {
-          sseEvent(res, { id: completionId, object: "chat.completion.chunk", created, model: finalModel, choices: [{ index: 0, delta: { content: jobOut.result.text }, finish_reason: null }] });
+      if (!emittedVisible) {
+        // Synthetic SSE fallback when host didn't stream any visible tokens (no live stream or reasoning/progress only).
+        if (!sentRoleChunk) {
+          sentRoleChunk = true;
+          sseEvent(res, { id: completionId, object: "chat.completion.chunk", created, model: finalModel, choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }] });
+        }
+        if (finalText) {
+          sseEvent(res, { id: completionId, object: "chat.completion.chunk", created, model: finalModel, choices: [{ index: 0, delta: { content: finalText }, finish_reason: null }] });
         }
         if (hasResultTools) {
-          const indexed = jobOut.result.tool_calls.map((tc, index) => ({ index, ...tc }));
+          const indexed = finalTools.map((tc, index) => ({ index, ...tc }));
           sseEvent(res, { id: completionId, object: "chat.completion.chunk", created, model: finalModel, choices: [{ index: 0, delta: { tool_calls: indexed }, finish_reason: null }] });
+        }
+      } else {
+        // Reconcile streamed prefix against the recovered final result: emit only missing suffixes, or signal mismatch on divergence.
+        let mismatch = null;
+        if (streamedText && !finalText.startsWith(streamedText)) {
+          mismatch = "Streamed text diverged from recovered final result";
+        }
+        const toolSuffixes = [];
+        if (!mismatch) {
+          for (const idx of streamedTools.keys()) {
+            if (idx >= finalTools.length) { mismatch = `Streamed tool call index ${idx} missing from recovered final result`; break; }
+          }
+        }
+        if (!mismatch) {
+          for (let idx = 0; idx < finalTools.length; idx++) {
+            const ft = finalTools[idx] || {};
+            const fName = String((ft.function && ft.function.name) || "");
+            const fArgs = String((ft.function && ft.function.arguments) || "");
+            const st = streamedTools.get(idx);
+            if (!st) {
+              toolSuffixes.push({ index: idx, ...(ft.id ? { id: ft.id } : {}), type: ft.type || "function", function: { name: fName, arguments: fArgs } });
+              continue;
+            }
+            if (st.id && ft.id && st.id !== ft.id) { mismatch = `Streamed tool call ${idx} id diverged from recovered final result`; break; }
+            if (!fName.startsWith(st.name)) { mismatch = `Streamed tool call ${idx} name diverged from recovered final result`; break; }
+            if (!fArgs.startsWith(st.arguments)) { mismatch = `Streamed tool call ${idx} arguments diverged from recovered final result`; break; }
+            const needId = !st.id && ft.id ? ft.id : null;
+            const needName = fName.slice(st.name.length);
+            const needArgs = fArgs.slice(st.arguments.length);
+            if (needId || needName || needArgs) {
+              const fn = {};
+              if (needName) fn.name = needName;
+              if (needArgs) fn.arguments = needArgs;
+              toolSuffixes.push({ index: idx, ...(needId ? { id: needId, type: ft.type || "function" } : {}), ...(Object.keys(fn).length ? { function: fn } : {}) });
+            }
+          }
+        }
+        if (mismatch) {
+          sseEvent(res, { error: { message: mismatch, type: "server_error", code: "stream_mismatch" } });
+          if (!res.writableEnded && !res.destroyed) {
+            res.write("data: [DONE]\n\n");
+            res.end();
+          }
+          return;
+        }
+        const textSuffix = finalText.slice(streamedText.length);
+        if (textSuffix) {
+          sseEvent(res, { id: completionId, object: "chat.completion.chunk", created, model: finalModel, choices: [{ index: 0, delta: { content: textSuffix }, finish_reason: null }] });
+        }
+        if (toolSuffixes.length) {
+          sseEvent(res, { id: completionId, object: "chat.completion.chunk", created, model: finalModel, choices: [{ index: 0, delta: { tool_calls: toolSuffixes }, finish_reason: null }] });
         }
       }
       sseEvent(res, { id: completionId, object: "chat.completion.chunk", created, model: finalModel, choices: [{ index: 0, delta: {}, finish_reason: finishReason }] });

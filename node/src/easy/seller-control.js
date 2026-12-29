@@ -268,8 +268,16 @@ export function setMining(L, patchObj = {}) {
   if (patchObj.resumeDelaySec != null && Number.isFinite(Number(patchObj.resumeDelaySec))) next.resumeDelaySec = Math.max(0, Math.min(600, Number(patchObj.resumeDelaySec)));
   if (patchObj.maxLoadSec != null && Number.isFinite(Number(patchObj.maxLoadSec))) next.maxLoadSec = Math.max(1, Math.min(600, Number(patchObj.maxLoadSec)));
   if (patchObj.watchdogMin != null && Number.isFinite(Number(patchObj.watchdogMin))) next.watchdogMin = Math.max(1, Math.min(180, Number(patchObj.watchdogMin)));
+  const check = MM.miningSettings(env, { mining: next });
+  if (MM.asArgv(check.pauseCmd).length) {
+    const vp = MM.validateCommand(check.pauseCmd, "pause command");
+    if (!vp.ok) throw Object.assign(new Error(vp.error), { code: "bad_mining" });
+  }
+  if (MM.asArgv(check.resumeCmd).length) {
+    const vr = MM.validateCommand(check.resumeCmd, "resume command");
+    if (!vr.ok) throw Object.assign(new Error(vr.error), { code: "bad_mining" });
+  }
   if (next.enabled) {
-    const check = MM.miningSettings(env, { mining: next });
     if (!MM.asArgv(check.pauseCmd).length || !MM.asArgv(check.resumeCmd).length) throw Object.assign(new Error("Mining Mode needs a pause command and a resume command"), { code: "bad_mining" });
   }
   C.write("config.json", { ...cur, mining: next }, env, { secret: true });

@@ -524,7 +524,7 @@ export class Buyer {
    * Post a bid and wait for providers whose ask <= our max price. Nothing is locked here.
    * Returns { bidId, accepts (verified, cheapest first), ref } or throws/returns unfilled.
    */
-  async postBid(tool, args, { maxPriceUsd, ttlSec = 20, collectMs = 2000, trustedOnly = false, disputable = false, want = {}, meshWaitMs = 15000, exclude = null, prefs = null, requireEncryption = this.requireEncryption, confidentialOnly = false, chain = null } = {}) {
+  async postBid(tool, args, { maxPriceUsd, ttlSec = 20, collectMs = 2000, trustedOnly = false, disputable = false, want = {}, meshWaitMs = 15000, exclude = null, prefs = null, requireEncryption = this.requireEncryption, confidentialOnly = false, chain = null, deadlineSec = null } = {}) {
     ({ args, want } = this.modelRequest(tool, args, want));
     this.silentPeers ||= new Map(); this.ownRoots ||= new Map(); // (tests build buyers without the constructor)
     const sub = chain || this.subJobContext(); // X-4: hop / chain id signed into the bid
@@ -536,7 +536,7 @@ export class Buyer {
     const ref = reference(this.pricing, tool, args);
     const max = maxPriceUsd ?? this.book.quote(tool, args, { trustedOnly }).bidUsd; // L-14: headroom over the cheapest ask
     const bidId = newBidId();
-    const bid = await signOffer(this.signer, { v: 1, kind: "bid", bidId, peerId: this.p2p.peerId, wallet: this.signer.address, chainId: this.cfg.chainId, tool, ...(tool === "host" ? { args: ref.args, specHash: ref.specHash } : { price: publicArgs(tool, ref.args) }), ...(Object.keys(want).length ? { want } : {}), maxPriceUsd: max, trustedOnly, ...(disputable ? { disputable: true } : {}), addrs: await this.bidSelfAddrs(), hop: sub.hop, root: sub.root, expiresAt: Date.now() + ttlSec * 1000, ts: Date.now() });
+    const bid = await signOffer(this.signer, { v: 1, kind: "bid", bidId, peerId: this.p2p.peerId, wallet: this.signer.address, chainId: this.cfg.chainId, tool, ...(tool === "host" ? { args: ref.args, specHash: ref.specHash } : { price: publicArgs(tool, ref.args) }), ...(Object.keys(want).length ? { want } : {}), maxPriceUsd: max, trustedOnly, ...(disputable ? { disputable: true } : {}), ...(deadlineSec ? { deadlineSec } : {}), addrs: await this.bidSelfAddrs(), hop: sub.hop, root: sub.root, expiresAt: Date.now() + ttlSec * 1000, ts: Date.now() });
     const pb = { accepts: [], declines: [] };
     this.pendingBids.set(bidId, pb);
     this.book.ingest(bid, this.p2p.peerId);
@@ -832,7 +832,7 @@ export class Buyer {
       for (const w of held) { const n = (this.activeWith.get(w) || 1) - 1; if (n > 0) this.activeWith.set(w, n); else this.activeWith.delete(w); }
     }
   }
-  async _runJob(tool, args, { capability, peer, maxPriceUsd, release = true, asyncRelease = false, onReleaseError = null, onDelta = null, trustedOnly = false, disputable = this.disputableDefault, ttlSec, collectMs, want = {}, onUpdate, maxResultBytes, exclude = null, pick = null, deadlineSec = null, prefs = null, busyWaitMs = BUSY_WAIT_MS, requireEncryption = this.requireEncryption, confidentialOnly = false, private: isPrivate = false, parent = null } = {}) {
+  async _runJob(tool, args, { capability, peer, maxPriceUsd, release = true, asyncRelease = false, onReleaseError = null, onDelta = null, onProgress = null, stallTimeoutMs = null, trustedOnly = false, disputable = this.disputableDefault, ttlSec, collectMs, want = {}, onUpdate, maxResultBytes, exclude = null, pick = null, deadlineSec = null, prefs = null, busyWaitMs = BUSY_WAIT_MS, requireEncryption = this.requireEncryption, confidentialOnly = false, private: isPrivate = false, parent = null } = {}) {
     if (confidentialOnly) requireEncryption = true; // a TEE job is meaningless without encrypted arguments
     const resultMax = resultLimit(maxResultBytes, this.maxResultBytes);
     ({ args, want } = this.modelRequest(tool, args, want));
@@ -842,7 +842,7 @@ export class Buyer {
       let max = maxPriceUsd ?? this.book.quote(tool, args, { trustedOnly }).bidUsd; // L-14: headroom over the cheapest ask
       max = await this.fundsForBid(tool, args, max); // issue #24: an empty wallet is refused here, before any bid goes out
       this.wallet.authorizeSpend(max); // don't bid more than the owner lets us pay
-      let b = await this.postBid(tool, args, { maxPriceUsd: max, trustedOnly, chain: sub, disputable, ttlSec, collectMs, want, exclude, prefs, requireEncryption, confidentialOnly });
+      let b = await this.postBid(tool, args, { maxPriceUsd: max, trustedOnly, chain: sub, disputable, ttlSec, collectMs, want, exclude, prefs, requireEncryption, confidentialOnly, deadlineSec });
       onUpdate?.({ bidId: b.bidId, status: "bidding" });
       // Everyone who would take the job answered "busy" (issue #22): wait with backoff and bid again, within the same budget
       // as the busy retry below, instead of reporting an unexplained "no accept in time".
@@ -850,7 +850,7 @@ export class Buyer {
         this.log(`[buyer] ${b.declines.filter((d) => d.reason === "busy").length} provider(s) answered busy (${b.declines.filter((d) => d.reason === "busy").map((d) => `${d.running} running/${d.held} held of ${d.max}`).join("; ")}); nothing was locked; waiting to bid again`);
         await this.closeBid(b.bidId, "expired");
         await sleep(Math.min(until - Date.now(), 1500 + 1000 * wait + Math.floor(Math.random() * 800)));
-        b = await this.postBid(tool, args, { maxPriceUsd: max, trustedOnly, chain: sub, disputable, ttlSec, collectMs, want, exclude, prefs, requireEncryption, confidentialOnly });
+        b = await this.postBid(tool, args, { maxPriceUsd: max, trustedOnly, chain: sub, disputable, ttlSec, collectMs, want, exclude, prefs, requireEncryption, confidentialOnly, deadlineSec });
         onUpdate?.({ bidId: b.bidId, status: "bidding" });
       }
       // Launch L-12: providers without a dispute deposit (every new gasless provider) used to ignore a disputable bid in silence,
@@ -864,7 +864,7 @@ export class Buyer {
         this.log(`[buyer] ${noDep + noDepDropped} provider(s) would take this $${max} job only as non-disputable (no dispute deposit); a dispute would cost more than the job, re-bidding as non-disputable`);
         await this.closeBid(b.bidId, "expired");
         disputable = false;
-        b = await this.postBid(tool, args, { maxPriceUsd: max, trustedOnly, chain: sub, disputable, ttlSec, collectMs, want, exclude, prefs, requireEncryption, confidentialOnly });
+        b = await this.postBid(tool, args, { maxPriceUsd: max, trustedOnly, chain: sub, disputable, ttlSec, collectMs, want, exclude, prefs, requireEncryption, confidentialOnly, deadlineSec });
         onUpdate?.({ bidId: b.bidId, status: "bidding" });
       }
       if (!b.accepts.length) {
@@ -893,7 +893,7 @@ export class Buyer {
         const q = { tool, args: a.pin.args, model: a.pin.model, priceUsd: a.priceUsd, priceUnits: units(a.priceUsd).toString(), wallet: a.wallet, specHash: a.pin.specHash, deadlineSec: deadlineSec || 600, bidId: b.bidId, referenceUsd: a.pin.refUsd, maxResultBytes: resultMax, jobKey: SEAL.isPubHex(a.jobKey) ? a.jobKey : undefined, requireEncryption, llmProto: a.llmProto || (offerForPeer && offerForPeer.llmProto) || null, llmStream: Boolean(a.llmStream || (offerForPeer && offerForPeer.llmStream)), ...(isPrivate ? { private: true } : {}) };
         const notify = (info) => onUpdate?.({ bidId: b.bidId, ...info });
         try {
-          res = await this.payAndRun({ peerId: a.peerId, addrs: a.addrs, wallet: a.wallet }, q, { release, asyncRelease, onReleaseError, onDelta, onUpdate: notify, disputable });
+          res = await this.payAndRun({ peerId: a.peerId, addrs: a.addrs, wallet: a.wallet }, q, { release, asyncRelease, onReleaseError, onDelta, onProgress, stallTimeoutMs, onUpdate: notify, disputable });
           break;
         } catch (e) {
           if (!["provider_busy", "provider_unreachable", "provider_refused"].includes(e && e.code)) throw e;
@@ -982,7 +982,7 @@ export class Buyer {
         }
       }
       const offerDirect = this.offers && this.offers.get(p.peerId);
-      return this.payAndRun(p, { ...q, ...(deadlineSec ? { deadlineSec } : {}), maxResultBytes: resultMax, jobKey: sealedQuote ? q.jobKey : undefined, requireEncryption, llmProto: q.llmProto || (offerDirect && offerDirect.llmProto) || null, llmStream: Boolean(q.llmStream || (offerDirect && offerDirect.llmStream)), ...(isPrivate ? { private: true } : {}) }, { release, asyncRelease, onReleaseError, onDelta, onUpdate, disputable });
+      return this.payAndRun(p, { ...q, ...(deadlineSec ? { deadlineSec } : {}), maxResultBytes: resultMax, jobKey: sealedQuote ? q.jobKey : undefined, requireEncryption, llmProto: q.llmProto || (offerDirect && offerDirect.llmProto) || null, llmStream: Boolean(q.llmStream || (offerDirect && offerDirect.llmStream)), ...(isPrivate ? { private: true } : {}) }, { release, asyncRelease, onReleaseError, onDelta, onProgress, stallTimeoutMs, onUpdate, disputable });
     }
     throw Object.assign(new Error("No provider accepted: " + errors.join("; ")), { code: "no_providers" });
   }
@@ -1011,7 +1011,7 @@ export class Buyer {
     const auth = await signOffer(this.signer, { v: 1, kind: "cancel_auth", jobId: String(jobId), peerId: this.p2p.peerId, wallet: this.signer.address, escrow: this.cfg.escrow, chainId: this.cfg.chainId, ts: Date.now() });
     return this.p2p.request(p.peerId, PROTO.job, { type: "cancel", jobId: String(jobId), auth }, { addrs: p.addrs, timeoutMs: 15000 });
   }
-  async payAndRun(p, q, { release = true, asyncRelease = false, onReleaseError = null, onDelta = null, onUpdate, disputable = false } = {}) {
+  async payAndRun(p, q, { release = true, asyncRelease = false, onReleaseError = null, onDelta = null, onProgress = null, stallTimeoutMs = null, onUpdate, disputable = false } = {}) {
     const done = (out) => {
       onUpdate?.(out);
       return out;
@@ -1093,7 +1093,7 @@ export class Buyer {
     this.jobs.set(jobId, { peer: p, quote: q });
     this.log(`[buyer] locked $${priceUsd} in escrow job #${jobId} for ${p.peerId.slice(-8)}`);
     onUpdate?.({ jobId, bidId: q.bidId, status: "Funded", peer: { peerId: p.peerId, addrs: p.addrs, wallet: p.wallet || q.wallet }, quote: { tool: q.tool, args: q.args, model: q.model || null, priceUsd, wallet: q.wallet, specHash: q.specHash, bidId: q.bidId || null, maxResultBytes: q.maxResultBytes, jobKey: q.jobKey, requireEncryption: q.requireEncryption, private: q.private }, deadline: now + deadlineSec, createTx: tx.hash || null });
-    const out = await this.deliver(p, q, jobId, { release, asyncRelease, onReleaseError, onDelta, onUpdate, deadline: now + deadlineSec, createTx: tx.hash || null });
+    const out = await this.deliver(p, q, jobId, { release, asyncRelease, onReleaseError, onDelta, onProgress, stallTimeoutMs, onUpdate, deadline: now + deadlineSec, createTx: tx.hash || null });
     return out && typeof out === "object" && q.disputable != null ? { ...out, disputable: q.disputable, ...(q.disputeNeedsEth ? { disputeNeedsEth: q.disputeNeedsEth } : {}) } : out;
   }
   /**
@@ -1101,7 +1101,7 @@ export class Buyer {
    * started before this process restarted), verify the result hash against the on-chain commitment, check the
    * receipt and the result, then release (or challenge). Shared by payAndRun and the batch resume path.
    */
-  async deliver(p, q, jobId, { release = true, asyncRelease = false, onReleaseError = null, onDelta = null, onUpdate, deadline, resume = false, createTx = null } = {}) {
+  async deliver(p, q, jobId, { release = true, asyncRelease = false, onReleaseError = null, onDelta = null, onProgress = null, stallTimeoutMs = null, onUpdate, deadline, resume = false, createTx = null } = {}) {
     const done = (out) => {
       onUpdate?.(out);
       return out;
@@ -1118,28 +1118,57 @@ export class Buyer {
       } else if (q.tool !== "host" && q.requireEncryption !== false) {
         throw Object.assign(new Error("no job key for this job (the quote predates encryption or the provider restarted): not sending it in plaintext"), { noKey: true, notDelivered: true });
       } else runReq = { type: "run", jobId, tool: q.tool, args: q.args, bidId: q.bidId, auth, ...(q.private ? { private: true } : {}) };
-      const canStream = typeof onDelta === "function" && q.tool === "llm_chat" && typeof this.p2p.requestStream === "function" && Boolean(q.llmStream || (this.offers && this.offers.get(p.peerId)?.llmStream));
+      const rpcTimeoutMs = Number.isFinite(Number(deadline)) && Number(deadline) > 0
+        ? Math.max(300000, Math.min(3600000, (Number(deadline) - Math.floor(Date.now() / 1000) + 30) * 1000))
+        : 300000;
+      const canStream = (typeof onDelta === "function" || typeof onProgress === "function") && q.tool === "llm_chat" && typeof this.p2p.requestStream === "function" && Boolean(q.llmStream || (this.offers && this.offers.get(p.peerId)?.llmStream));
       if (canStream) {
         const rk = SEAL.isPubHex(q.jobKey) ? await this.resultKey(jobId) : null;
+        const stallMsRaw = stallTimeoutMs != null ? Number(stallTimeoutMs) : Number(process.env.COD_STALL_TIMEOUT_MS);
+        const stallMs = Number.isFinite(stallMsRaw) && stallMsRaw > 0 ? stallMsRaw : 45000;
+        let lastFrameAt = Date.now();
+        let stalled = false;
+        const stallCheckEvery = Math.max(50, Math.min(5000, Math.floor(stallMs / 3)));
+        const stallTimer = setInterval(() => {
+          const gap = Date.now() - lastFrameAt;
+          if (!stalled && gap >= stallMs) {
+            stalled = true;
+            const stalledSec = Math.round(gap / 1000);
+            onProgress?.({ type: "stall", stalledSec, deadline });
+            onUpdate?.({ jobId, status: "Stalled", stalledSec, deadline, note: "No progress heartbeat from provider; escrow remains Funded until the on-chain deadline." });
+          }
+        }, stallCheckEvery);
+        if (typeof stallTimer.unref === "function") stallTimer.unref();
         try {
           res = await this.p2p.requestStream(p.peerId, PROTO.jobStream, runReq, {
             addrs: p.addrs,
-            timeoutMs: 300000,
+            timeoutMs: rpcTimeoutMs,
             onFrame: (frame) => {
+              lastFrameAt = Date.now();
+              stalled = false;
               let delta = frame.delta;
               if (!delta && frame.sealed && rk) {
                 try { delta = SEAL.open(frame.sealed, rk.priv, SEAL.resultAad(String(jobId), "delta:" + String(frame.seq ?? ""))); } catch { return; }
               }
-              if (delta && typeof delta === "object") onDelta(delta);
+              if (delta && typeof delta === "object") {
+                if (delta.type === "progress") {
+                  onProgress?.(delta);
+                  onUpdate?.({ jobId, status: "Running", progress: delta });
+                } else if (typeof onDelta === "function") {
+                  onDelta(delta);
+                }
+              }
             },
           });
         } catch (se) {
           if (se && (se.name === "UnsupportedProtocolError" || /unsupported protocol/i.test(String(se.message)))) {
-            res = await this.p2p.request(p.peerId, PROTO.job, runReq, { addrs: p.addrs, timeoutMs: 300000 });
+            res = await this.p2p.request(p.peerId, PROTO.job, runReq, { addrs: p.addrs, timeoutMs: rpcTimeoutMs });
           } else throw se;
+        } finally {
+          clearInterval(stallTimer);
         }
       } else {
-        res = await this.p2p.request(p.peerId, PROTO.job, runReq, { addrs: p.addrs, timeoutMs: 300000 });
+        res = await this.p2p.request(p.peerId, PROTO.job, runReq, { addrs: p.addrs, timeoutMs: rpcTimeoutMs });
       }
       if (res && res.chunked) res = await this.pullResult(p, jobId, res, null, q.maxResultBytes);
     } catch (e0) {

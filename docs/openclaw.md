@@ -79,3 +79,7 @@ Print this snippet anytime with `compute-on-demand proxy --openclaw-config`:
 
 - A job that was funded but then refused by the provider, or that failed after funding, is written to `proxy-jobs.json` next to the spend ledger and refunded automatically once its escrow deadline passes.
 - If the only providers that answer a small job have no dispute deposit, the proxy buys it as non-disputable on the first try instead of leaving it unfilled.
+
+## Streaming recovery and progress keepalives
+- If a live token stream drops mid-answer and the buyer recovers the full committed result, the local OpenAI-compatible proxy reconciles the already-streamed visible text and tool-call arguments by index and emits only the missing suffix (or returns a `stream_mismatch` error event if the recovered result diverges). Internal reasoning is never emitted into client content.
+- Worker progress heartbeats are forwarded as SSE keepalive comments (`: cod progress ...`) so clients stay connected during long prompt reads without leaking status text into the assistant reply.

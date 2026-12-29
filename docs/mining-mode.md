@@ -58,3 +58,8 @@ The miner is resumed after a failed job, a timeout, provider shutdown, and the n
 ## Status
 
 The node dashboard shows Mining Mode as mining, paused for a job, or resuming, plus jobs done today. On Windows, the tray icon shows the same state.
+
+## Reliability and command safety
+- The free-VRAM baseline is sampled **before** running the pause command, so miners that release GPU memory immediately pass the VRAM check without waiting for a timeout.
+- Shells and shell operators are refused both when saving Mining Mode settings and on every execution path, including synchronous resume on process exit.
+- If Mining Mode is disabled while a job is already running, the paused miner is still resumed when the job finishes (or by the watchdog).

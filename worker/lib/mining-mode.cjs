@@ -112,12 +112,27 @@ function defaultExec(bin, args, opts) {
   });
 }
 
-async function runCommand(cmd, { timeoutMs = 20000, fetchFn = globalThis.fetch, execFn = null, label = "command" } = {}) {
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe", "wscript", "cscript"]);
+
+function validateCommand(cmd, label = "command") {
   const argv = asArgv(cmd);
   if (!argv.length) return { ok: false, error: label + " is empty" };
   const http = httpRequest(argv);
   if (http) {
     if (!localHttp(http.url)) return { ok: false, error: label + " must call a miner API on this computer (127.0.0.1, localhost or ::1)" };
+    return { ok: true, argv, http };
+  }
+  const base = String(argv[0]).split(/[\\/]/).pop().toLowerCase();
+  if (SHELLS.has(base)) return { ok: false, error: label + " must not be a shell" };
+  if (argv.some((a) => /[&|<>^;$\r\n]/.test(a) || a.includes(String.fromCharCode(96)))) return { ok: false, error: label + " contains shell operators" };
+  return { ok: true, argv, http: null };
+}
+
+async function runCommand(cmd, { timeoutMs = 20000, fetchFn = globalThis.fetch, execFn = null, label = "command" } = {}) {
+  const v = validateCommand(cmd, label);
+  if (!v.ok) return { ok: false, error: v.error };
+  if (v.http) {
+    const http = v.http;
     const ac = new AbortController();
     const t = setTimeout(() => ac.abort(), timeoutMs);
     try {
@@ -133,20 +148,15 @@ async function runCommand(cmd, { timeoutMs = 20000, fetchFn = globalThis.fetch, 
       return { ok: false, error: label + " failed: " + (e && e.name === "AbortError" ? "timed out" : "request failed") };
     } finally { clearTimeout(t); }
   }
-  const parsed = { bin: argv[0], args: argv.slice(1) };
-  const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe", "wscript", "cscript"]);
-  const base = String(parsed.bin).split(/[\\/]/).pop().toLowerCase();
-  if (SHELLS.has(base)) return { ok: false, error: label + " must not be a shell" };
-  if (argv.some((a) => /[&|<>^;$\r\n]/.test(a) || a.includes(String.fromCharCode(96)))) return { ok: false, error: label + " contains shell operators" };
-  const r = await (execFn || defaultExec)(parsed.bin, parsed.args, { timeout: timeoutMs });
+  const r = await (execFn || defaultExec)(v.argv[0], v.argv.slice(1), { timeout: timeoutMs });
   if (!r || !r.ok) return { ok: false, error: label + " exited with an error" };
   return { ok: true };
 }
 
 function runCommandSync(cmd, timeoutMs = 15000) {
-  const argv = asArgv(cmd);
-  if (!argv.length || httpRequest(argv)) return { ok: false };
-  const r = spawnSync(argv[0], argv.slice(1), { timeout: timeoutMs, windowsHide: true, stdio: "ignore" });
+  const v = validateCommand(cmd, "command");
+  if (!v.ok || v.http) return { ok: false, error: v.error };
+  const r = spawnSync(v.argv[0], v.argv.slice(1), { timeout: timeoutMs, windowsHide: true, stdio: "ignore" });
   return { ok: !r.error && r.status === 0 };
 }
 
@@ -314,7 +324,7 @@ class MiningMode {
 
   async watchdog() {
     const s = this.settings();
-    if (!s.enabled || !this.paused) return;
+    if (!this.paused) return;
     if (this.now() - this.pausedAt < s.watchdogMin * 60000) return;
     if (this.active > 0 && this.now() - this.pausedAt < s.watchdogMin * 2 * 60000) return;
     this.log("[mining] watchdog: miner paused longer than " + s.watchdogMin + " min; resuming");
@@ -334,6 +344,8 @@ class MiningMode {
       return { ok: true, reused: true };
     }
     const t0 = this.now();
+    const readVram = this.vramFn || (() => freeVramMb("nvidia-smi", this.execFn));
+    const beforeVram = await readVram();
     const paused = await runCommand(s.pauseCmd, { timeoutMs: s.commandTimeoutSec * 1000, fetchFn: this.fetchFn, execFn: this.execFn, label: "pause command" });
     if (!paused.ok) {
       this.active = Math.max(0, this.active - 1);
@@ -343,7 +355,7 @@ class MiningMode {
     this.paused = true;
     this.pausedAt = this.now();
     this.publish("paused_for_job");
-    const freed = await this.waitForVram(s.maxLoadSec);
+    const freed = await this.waitForVram(s.maxLoadSec, beforeVram);
     if (!freed.ok) {
       this.active = Math.max(0, this.active - 1);
       await this.resumeNow("VRAM did not free");
@@ -353,12 +365,18 @@ class MiningMode {
     return { ok: true };
   }
 
-  async waitForVram(maxLoadSec) {
+  async waitForVram(maxLoadSec, beforeMb = undefined) {
     const read = this.vramFn || (() => freeVramMb("nvidia-smi", this.execFn));
-    const before = await read();
+    const before = beforeMb !== undefined ? beforeMb : await read();
     if (before == null) return { ok: true, skipped: true };
     const deadline = this.now() + maxLoadSec * 1000;
     let last = before;
+    if (beforeMb !== undefined) {
+      const first = await read();
+      if (first == null) return { ok: true, skipped: true };
+      last = first;
+      if (first >= before + 256) return { ok: true, freeMb: first };
+    }
     while (this.now() < deadline) {
       await this.sleep(Math.min(400, Math.max(20, deadline - this.now())));
       const cur = await read();
@@ -372,7 +390,7 @@ class MiningMode {
 
   async #end({ ok = true, runSec = null } = {}) {
     const s = this.settings();
-    if (!s.enabled) return;
+    if (!s.enabled && !this.paused && this.active <= 0) return;
     this.active = Math.max(0, this.active - 1);
     if (ok) {
       const day = new Date(this.now()).toISOString().slice(0, 10);
@@ -381,9 +399,9 @@ class MiningMode {
     }
     if (Number.isFinite(runSec)) this.noteRun(runSec);
     if (this.active > 0) { this.publish("paused_for_job"); return; }
-    if (!this.paused) { this.publish("mining"); return; }
+    if (!this.paused) { this.publish(s.enabled ? "mining" : "off"); return; }
     this.clearGrace();
-    const delay = Math.max(0, s.resumeDelaySec) * 1000;
+    const delay = s.enabled ? Math.max(0, s.resumeDelaySec) * 1000 : 0;
     if (delay === 0) { await this.finishBatch(); return; }
     this.publish("paused_for_job");
     this.graceTimer = setTimeout(() => { this.enqueue(() => this.finishBatch()).catch(() => {}); }, delay);
@@ -413,7 +431,7 @@ class MiningMode {
     if (r.ok) {
       this.paused = false;
       this.pausedAt = 0;
-      this.publish("mining");
+      this.publish(s.enabled ? "mining" : "off");
       this.log("[mining] miner resumed (" + reason + ")");
     } else {
       this.publish("paused_for_job");
@@ -436,7 +454,9 @@ module.exports = {
   MiningMode,
   miningSettings,
   readMiningState,
+  validateCommand,
   runCommand,
+  runCommandSync,
   asArgv,
   freeVramMb,
 };

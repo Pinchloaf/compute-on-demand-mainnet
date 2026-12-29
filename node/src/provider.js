@@ -154,6 +154,7 @@ export class ProviderNode {
     this.stats = { bidsSeen: 0, accepted: 0, declinedLow: 0, declinedModel: 0 };
     this.perf = {}; // model id -> measured tokens/s (LLM), shown in offers
     this.decodePerf = {}; // GPU-3: model id -> backend-reported decode tokens/s (sizes max_tokens to the time limit)
+    this.promptPerf = {}; // model id -> measured prompt-processing tokens/s (sizes prefill fit + quotes)
     this.jobs = new Map(); // jobId -> { committedAt }
     this.sessions = new Map(); // sessionId -> { buyer, spec, rateMicro, openedAt, voucher }
     this.pendingClaims = new Map(); // sessionId -> { cumulative, sig, attempts, nextAt } until the claim is confirmed (audit #5)
@@ -647,7 +648,7 @@ export class ProviderNode {
     const prior = this.accepted.get(msg.bidId);
     if (prior && prior.until > Date.now() && (prior.peerId !== msg.peerId || prior.buyer !== msg.wallet.toLowerCase())) return dbg("bidId already taken by another buyer");
     if (msg.trustedOnly && !(await this.trusted())) return dbg("trusted-only bid, no deposit");
-    let ref, priceUsd, model = null, busyWhy = null, declineReason = "busy";
+    let ref, priceUsd, model = null, cappedMaxTokens = null, busyWhy = null, declineReason = "busy";
     try {
       if (msg.tool === "host") {
         if (!H.localHosting(this.workerEnv)) return;
@@ -692,7 +693,21 @@ export class ProviderNode {
           }
           ref = priceRef(this.pricing, msg.tool, { ...ref.pub, model: model.id });
         }
-        priceUsd = ceil6(ref.refUsd * this.askRatio(msg.tool, model && model.id));
+        if (msg.tool === "llm_chat" && model) {
+          const fit = this.llmFitFor(model.id, ref.pub, Number(msg.deadlineSec) || 600);
+          if (!fit.ok) {
+            this.stats.declinedDeadline = (this.stats.declinedDeadline || 0) + 1;
+            this.log(`[${this.name}] bid ${msg.bidId} declined: estimated ${fit.estTotalSec}s exceeds deadline budget ${fit.usableSec}s (pp=${fit.pp}, tg=${fit.tg})`);
+            const dec = await signOffer(this.signer, { v: 1, kind: "decline", reason: "deadline", bidId: msg.bidId, peerId: this.p2p.peerId, wallet: this.address, chainId: this.cfg.chainId, ts: Date.now() });
+            await this.p2p.request(msg.peerId, PROTO.market, dec, { timeoutMs: 10000, addrs: this.bidAddrs(msg) }).catch(() => {});
+            return;
+          }
+          if (fit.cappedMaxTokens < ref.pub.max_tokens) {
+            cappedMaxTokens = fit.cappedMaxTokens;
+          }
+        }
+        const priceRefForQuote = cappedMaxTokens != null ? priceRef(this.pricing, msg.tool, { ...ref.pub, max_tokens: cappedMaxTokens }) : ref;
+        priceUsd = ceil6(priceRefForQuote.refUsd * this.askRatio(msg.tool, model && model.id));
       }
     } catch (e) {
       return dbg(`could not price the bid: ${e && e.message}`);
@@ -762,7 +777,7 @@ export class ProviderNode {
       return dbg("job key table full");
     }
     const att = msg.tool !== "host" ? this.attestationReport() : null;
-    const acc = await signOffer(this.signer, { v: 1, kind: "accept", bidId: msg.bidId, peerId: this.p2p.peerId, wallet: this.address, chainId: this.cfg.chainId, priceUsd, ...(msg.tool === "host" ? { specHash: ref.specHash } : { price: pub }), model, ...(jobKey ? { jobKey } : {}), ...(att ? { attestation: att } : {}), llmProto: "1.1", llmStream: true, addrs: this.p2p.addrs(), ts: Date.now() });
+    const acc = await signOffer(this.signer, { v: 1, kind: "accept", bidId: msg.bidId, peerId: this.p2p.peerId, wallet: this.address, chainId: this.cfg.chainId, priceUsd, ...(msg.tool === "host" ? { specHash: ref.specHash } : { price: pub }), model, ...(cappedMaxTokens != null ? { cappedMaxTokens } : {}), ...(jobKey ? { jobKey } : {}), ...(att ? { attestation: att } : {}), llmProto: "1.1", llmStream: true, addrs: this.p2p.addrs(), ts: Date.now() });
     await this.p2p.request(msg.peerId, PROTO.market, acc, { timeoutMs: 10000, addrs: this.bidAddrs(msg) }).catch((e) => this.diskFull(e) || this.log(`[${this.name}] accept not delivered to ${String(msg.peerId).slice(-6)} (${Array.isArray(msg.addrs) ? msg.addrs.length : 0} addrs in the bid${process.env.COD_DEBUG_BIDS && Array.isArray(msg.addrs) ? ": " + msg.addrs.slice(0, 8).map((a) => String(a).replace(/\/p2p\/.*/, "")).join(" ") : ""}): ${e.name || "Error"}: ${e.message}${e.cause && e.cause.message ? " (" + e.cause.message + ")" : ""}`));
   }
   /** reputation.buyers(wallet), cached for a minute (a buyer bidding repeatedly costs one RPC call). */
@@ -866,10 +881,16 @@ export class ProviderNode {
       if (!model) throw Object.assign(new Error(`${tool}: model ${ref.pub.model || "(any)"} is not offered by this worker`), { code: "not_offered" });
       ref = priceRef(this.pricing, tool, { ...ref.pub, model: model.id });
     }
+    let cappedMaxTokens = null;
+    if (tool === "llm_chat" && model) {
+      const fit = this.llmFitFor(model.id, ref.pub, Number(req.deadlineSec) || 600);
+      if (fit.ok && fit.cappedMaxTokens < ref.pub.max_tokens) cappedMaxTokens = fit.cappedMaxTokens;
+    }
+    const pricedRef = cappedMaxTokens != null ? priceRef(this.pricing, tool, { ...ref.pub, max_tokens: cappedMaxTokens }) : ref;
     const ratio = this.askRatio(tool, model && model.id);
-    const priceUsd = ceil6(ref.refUsd * ratio);
+    const priceUsd = ceil6(pricedRef.refUsd * ratio);
     const att = this.attestationReport();
-    return { tool, price: ref.pub, model, priceUsd, referenceUsd: ref.refUsd, askRatio: ratio, priceUnits: units(priceUsd).toString(), wallet: this.address, deadlineSec: 600, jobKey: this.jobKeys.issue({ peerId: from, cls: "quote" }), ...(att ? { attestation: att } : {}), llmProto: "1.1", llmStream: true, tip: this.tipInfo() };
+    return { tool, price: ref.pub, model, priceUsd, referenceUsd: pricedRef.refUsd, askRatio: ratio, priceUnits: units(priceUsd).toString(), wallet: this.address, deadlineSec: 600, ...(cappedMaxTokens != null ? { cappedMaxTokens } : {}), jobKey: this.jobKeys.issue({ peerId: from, cls: "quote" }), ...(att ? { attestation: att } : {}), llmProto: "1.1", llmStream: true, tip: this.tipInfo() };
   }
   /** Quote tip line: names this deployment's tip recipient (chain.json tipRecipient), never a hardcoded wallet. */
   tipInfo() {
@@ -877,6 +898,22 @@ export class ProviderNode {
     return { bps: 200, ...(to ? { to } : {}), note: `2% tip is deducted in-contract from the provider payout and sent to ${to || "the tip recipient set in the escrow contract"}` };
   }
   // ------------------------------------------------------------ jobs
+  llmFitFor(modelId, pub, deadlineSec = 600) {
+    const dec = Number((modelId && (this.decodePerf?.[modelId] || this.perf?.[modelId])) || 0);
+    const pr = Number((modelId && this.promptPerf?.[modelId]) || 0);
+    const loadSec = this.mining && this.mining.settings().enabled ? Number(this.mining.expectedLoadSec?.() || 0) : 0;
+    const cfg = (this.capsNow && this.capsNow.config) || {};
+    const hardCapSec = BK.jobTimeLimitSec(cfg, 3600, { tool: "llm_chat" });
+    return JOBS.estimateLlmFit({
+      inputChars: Number(pub && pub.input_chars) || 0,
+      maxTokens: Number(pub && pub.max_tokens) || 2048,
+      deadlineSec: Number(deadlineSec) || 600,
+      decodeTps: dec,
+      promptTps: pr,
+      loadSec,
+      hardCapSec,
+    });
+  }
   miningRunHint(tool, args) {
     if (tool !== "llm_chat") return 60;
     const model = args && args.model;
@@ -1199,9 +1236,9 @@ export class ProviderNode {
       if (other) runArgs = { ...q.args, model: other.id };
     }
     try {
-      // a cluster front gets its own (longer) time budget, always leaving time to commit before the escrow deadline
+      // Tie execution limit to the escrow deadline (with safety margin for delivery + settlement).
       const deadlineChain = Number(ctx.deadline || (this.serving && this.serving.get(id)?.deadline) || 0);
-      const timeLimitSec = q.tool === "llm_chat" && deadlineChain ? BK.clusterJobLimitSec(this.capsNow.config, deadlineChain - (await chainNow(this.chain)) - 45) : undefined;
+      const timeLimitSec = deadlineChain ? BK.jobTimeLimitSec(this.capsNow.config, deadlineChain - (await chainNow(this.chain)), { tool: q.tool }) : undefined;
       let deltaSeq = 0;
       const onDelta = ctx.streamIo && q.tool === "llm_chat" ? (delta) => {
         const seq = deltaSeq++;
@@ -1212,7 +1249,7 @@ export class ProviderNode {
           ctx.streamIo.send({ type: "delta", seq, delta });
         }
       } : null;
-      result = await JOBS.runJob({ id: String(req.jobId), tool: q.tool, args: runArgs, ...(timeLimitSec ? { timeLimitSec } : {}) }, { config: this.capsNow.config, caps: { backends }, policy: this.policy(), perf: { ...this.perf, ...this.decodePerf }, onDelta });
+      result = await JOBS.runJob({ id: String(req.jobId), tool: q.tool, args: runArgs, ...(timeLimitSec ? { timeLimitSec } : {}) }, { config: this.capsNow.config, caps: { backends }, policy: this.policy(), perf: { ...this.perf, ...this.decodePerf }, promptPerf: { ...(this.promptPerf || {}) }, onDelta });
     } finally {
       this.running -= 1;
       if (this.gaming) this.gaming.noteJobActivity();
@@ -1225,6 +1262,8 @@ export class ProviderNode {
       // undercounts on short answers (prompt time dominates), so it is only the fallback.
       const d = Number(result.decodeTps);
       if (d > 0) this.decodePerf[result.model] = this.decodePerf[result.model] ? 0.7 * this.decodePerf[result.model] + 0.3 * d : d;
+      const p = Number(result.promptTps);
+      if (p > 0) { this.promptPerf ||= {}; this.promptPerf[result.model] = this.promptPerf[result.model] ? 0.7 * this.promptPerf[result.model] + 0.3 * p : p; }
     }
     if (this.cheat === true) result = result.type === "text" ? { ...result, text: "lorem ipsum dolor sit amet (model was never run)" } : result.type === "json" ? { type: "json", value: { sha256: "0".repeat(64) } } : { ...result, base64: Buffer.from("not really an image").toString("base64") };
     // The on-chain commitment is the keccak of the plaintext result bytes (unchanged); what we STORE and DELIVER is the

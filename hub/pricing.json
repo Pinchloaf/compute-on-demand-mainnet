@@ -113,6 +113,7 @@
     },
     "llm_chat": {
       "usd": 0.0005,
+      "usdPer1kInputTokens": 0.0001,
       "usdPer1kTokens": 0.0004,
       "usdMax": 0.02,
       "timeLimitSec": 180,
@@ -121,7 +122,7 @@
       },
       "title": "Local LLM chat",
       "description": "Chat completion on an open-weights model served by LM Studio on a worker PC. Args: messages [{role, content}], model (optional), max_tokens (1-4096, priced up front), temperature. Do not send secrets: prompts run on third-party PCs.",
-      "justify": "Priced on max_tokens up front: $0.0005 + $0.0004/1k tokens, capped at $0.02."
+      "justify": "Priced on input length and max_tokens up front: $0.0005 + $0.0001/1k input tokens + $0.0004/1k output tokens, capped at $0.02."
     },
     "transcribe_audio": {
       "usd": 0.001,

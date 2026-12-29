@@ -125,7 +125,7 @@ const handlers = {
     const wf = fill(loadWorkflow("remove_background", config), { input_image: name, rembg_node: node });
     return image(await comfy.run(wf, signal));
   },
-  async llm_chat(a, { config, caps, signal, perf, timeLimitSec, deadlineAt, progress, onDelta = null }) {
+  async llm_chat(a, { config, caps, signal, perf, promptPerf = null, timeLimitSec, deadlineAt, progress, onDelta = null, heartbeatMs = null }) {
     const emptyMsg = "llm_chat requires a non-empty messages array of {role, content}; refusing to call the LLM backend with empty messages";
     const v11 = a.llm_proto === "1.1" || a.tools != null || a.tool_choice != null || a.response_format != null || a.parallel_tool_calls != null || a.stop != null || a.top_p != null || a.seed != null || (Array.isArray(a.messages) && a.messages.some((m) => m && (m.role === "tool" || m.role === "developer" || m.tool_calls != null)));
     const maxMsgs = v11 ? 400 : 100;
@@ -175,7 +175,10 @@ const handlers = {
     // (12B on a GTX 1070: ~25 tok/s) max_tokens 4096 took ~160 s, past the 120 s limit: the job was aborted, refunded,
     // and the GPU time was lost, so any buyer could keep a provider's GPU busy for free. With a measured rate the cap
     // makes the job finish (finish_reason "length") and get paid instead.
-    const budget = timeBudgetTokens(perf && perf[model], timeLimitSec);
+    const estInputChars = messages.reduce((n, m) => n + String((m && m.content) || "").length + (Array.isArray(m && m.tool_calls) ? JSON.stringify(m.tool_calls).length : 0), 0) + (v11 && extraParams.tools ? JSON.stringify(extraParams.tools).length : 0);
+    const measuredPp = Number(promptPerf && promptPerf[model]) || 0;
+    const estPrefillSec = measuredPp > 0 && estInputChars > 0 ? Math.ceil(estInputChars / 3.5) / measuredPp : 0;
+    const budget = timeBudgetTokens(perf && perf[model], timeLimitSec, estPrefillSec);
     const maxTokens = budget ? Math.min(asked, budget) : asked;
     const lms = caps.backends.lmstudio || {};
     const label = lms.server || "LLM server";
@@ -198,7 +201,7 @@ const handlers = {
     let noThinkMode = thinking === "off";
     let prefill = false;
     const chat = (extra = {}) => streaming
-      ? lmChatStream(base, config, { model: backendModel, messages, maxTokens, temperature, signal, label, softDeadlineAt: cl && cl.stream && deadlineAt ? deadlineAt - softMs : 0, promptTokensHint: fit.tokens, progress, noThink: noThinkMode && !prefill, prefill, abortOnReasoning: noThinkMode && !prefill, extraParams, onDelta, ...extra })
+      ? lmChatStream(base, config, { model: backendModel, messages, maxTokens, temperature, signal, label, softDeadlineAt: cl && cl.stream && deadlineAt ? deadlineAt - softMs : 0, promptTokensHint: fit.tokens, promptTpsHint: measuredPp, progress, noThink: noThinkMode && !prefill, prefill, abortOnReasoning: noThinkMode && !prefill, extraParams, onDelta, heartbeatMs, ...extra })
       : lmChat(base, config, { model: backendModel, messages, maxTokens, temperature, signal, label, noThink: noThinkMode && !prefill, prefill, extraParams, ...extra });
     let got;
     try { got = await chat(); } catch (e) {
@@ -264,6 +267,7 @@ const handlers = {
     }
     const out = { type: "text", text: got.text, model, usage: got.usage ? publicUsage(got.usage) : null };
     if (got.decodeTps) Object.defineProperty(out, "decodeTps", { value: got.decodeTps, enumerable: false }); // provider-side only, never serialized into the result
+    if (got.promptTps) Object.defineProperty(out, "promptTps", { value: got.promptTps, enumerable: false }); // provider-side only, never serialized into the result
     if (maxTokens < asked) out.max_tokens_capped = maxTokens; // GPU-3: tell the buyer why the answer may stop early
     if (reasoning) out.reasoning = reasoning;
     if (finalToolCalls) out.tool_calls = finalToolCalls;
@@ -309,11 +313,52 @@ function defaultLlmMaxTokens(config) {
   const n = Number(raw);
   return Math.min(LIMITS.maxTokens, Math.max(1, Number.isFinite(n) && n > 0 ? Math.round(n) : 2048));
 }
-/** GPU-3: tokens this backend can generate inside the job's time limit (measured tokens/s incl. prompt time, 25% + 10 s margin), or null if unknown. */
-function timeBudgetTokens(tps, timeLimitSec) {
-  const r = Number(tps), lim = Math.min(600, Number(timeLimitSec) || 120);
+/** GPU-3: tokens this backend can generate inside the job's time limit (measured tokens/s, 25% + 10 s margin minus prefill), or null if unknown. */
+function timeBudgetTokens(tps, timeLimitSec, prefillSec = 0) {
+  const r = Number(tps), lim = Math.min(3600, Number(timeLimitSec) || 120);
   if (!(r > 0) || !Number.isFinite(r)) return null;
-  return Math.max(64, Math.floor(r * Math.max(5, lim * 0.75 - 10)));
+  const avail = Math.max(5, lim * 0.75 - 10 - Math.max(0, Number(prefillSec) || 0));
+  return Math.max(64, Math.floor(r * avail));
+}
+const DEFAULT_FIT_DECODE_TPS = 10;
+const DEFAULT_FIT_PROMPT_TPS = 80;
+/**
+ * Estimate whether an llm_chat job fits inside the escrow deadline (with safety margin) given measured or
+ * conservative default prompt-processing and generation rates. Returns { ok, fits, usableSec, prefillSec,
+ * estTotalSec, maxGenTokens, cappedMaxTokens, measured, tg, pp }.
+ */
+function estimateLlmFit({ inputChars = 0, maxTokens = 2048, deadlineSec = 600, decodeTps = 0, promptTps = 0, loadSec = 0, hardCapSec = 1800 } = {}) {
+  const dSec = Number.isFinite(Number(deadlineSec)) && Number(deadlineSec) > 0 ? Number(deadlineSec) : 600;
+  const marginSec = Math.max(30, Math.round(dSec * 0.10));
+  const usableSec = Math.max(20, Math.min(hardCapSec, Math.floor(dSec - marginSec)));
+  const reqMax = Math.max(1, Math.min(LIMITS.maxTokens, Math.round(Number(maxTokens) || 2048)));
+  const promptTokens = Math.max(1, Math.ceil(Math.max(0, Number(inputChars) || 0) / 3.5));
+  const decNum = Number(decodeTps), prNum = Number(promptTps);
+  const hasDec = decNum > 0 && Number.isFinite(decNum);
+  const hasPr = prNum > 0 && Number.isFinite(prNum);
+  const measured = hasDec || hasPr;
+  const tg = hasDec ? decNum : DEFAULT_FIT_DECODE_TPS;
+  const pp = hasPr ? prNum : (hasDec ? Math.max(15, decNum * 5) : DEFAULT_FIT_PROMPT_TPS);
+  const prefillSec = promptTokens / pp;
+  const extraLoad = Math.max(0, Number(loadSec) || 0);
+  const genBudgetSec = Math.max(0, usableSec - prefillSec - extraLoad);
+  const estTotalSec = extraLoad + prefillSec + reqMax / tg;
+  const budgetTokens = Math.floor(genBudgetSec * tg * 0.85);
+  const minViable = Math.min(reqMax, Math.max(64, Math.ceil(reqMax * 0.25)));
+  const fits = genBudgetSec > 0 && budgetTokens >= minViable;
+  const cappedMaxTokens = fits && measured && budgetTokens < reqMax ? Math.max(64, budgetTokens) : reqMax;
+  return {
+    ok: fits,
+    fits,
+    usableSec,
+    prefillSec: Math.round(prefillSec * 10) / 10,
+    estTotalSec: Math.round(estTotalSec * 10) / 10,
+    maxGenTokens: Math.max(0, budgetTokens),
+    cappedMaxTokens,
+    measured,
+    tg: Math.round(tg * 10) / 10,
+    pp: Math.round(pp * 10) / 10,
+  };
 }
 function llmRetryBudget(used) {
   return Math.min(LIMITS.maxTokens, Math.max(used * 4, 2048));
@@ -489,7 +534,7 @@ const withThinkPrefill = (messages) => [...messages, { role: "assistant", conten
  * cut and what was generated so far is returned with partial=true / finish "time_limit"; a hard abort (job limit, cluster
  * lost) or a dropped connection still throws, nothing is committed for those.
  */
-async function lmChatStream(base, config, { model, messages, maxTokens, temperature, signal, label = "LLM server", noThink = false, prefill = false, abortOnReasoning = false, softDeadlineAt = 0, promptTokensHint = 0, progress = null, extraParams = null, onDelta = null }) {
+async function lmChatStream(base, config, { model, messages, maxTokens, temperature, signal, label = "LLM server", noThink = false, prefill = false, abortOnReasoning = false, softDeadlineAt = 0, promptTokensHint = 0, promptTpsHint = 0, progress = null, extraParams = null, onDelta = null, heartbeatMs = null }) {
   const ac = new AbortController();
   const relay = () => ac.abort(signal.reason);
   if (signal) signal.aborted ? ac.abort(signal.reason) : signal.addEventListener("abort", relay, { once: true });
@@ -499,6 +544,23 @@ async function lmChatStream(base, config, { model, messages, maxTokens, temperat
   if (progress) progress.at = 0; // a retry re-reads the prompt: no token yet
   let text = "", reasoning = "", finish = "", usage = null, timings = null, chunks = 0, rChunks = 0, cChunks = 0, tFirst = 0, tLast = 0, thinkIgnored = false;
   const tcAcc = new Map(); // index -> { id, type, function: { name, arguments } }
+  const hbMsRaw = heartbeatMs != null ? Number(heartbeatMs) : Number(process.env.COD_PROGRESS_HEARTBEAT_MS);
+  const hbMs = Number.isFinite(hbMsRaw) && hbMsRaw >= 50 ? hbMsRaw : 5000;
+  const hbTimer = typeof onDelta === "function" ? setInterval(() => {
+    const elapsedSec = Math.round((Date.now() - t0) / 1000);
+    try {
+      if (!tFirst) {
+        const ppEst = promptTpsHint > 0 ? promptTpsHint : DEFAULT_FIT_PROMPT_TPS;
+        const estPrefill = promptTokensHint > 0 ? promptTokensHint / ppEst : 0;
+        const pct = estPrefill > 0 ? Math.min(99, Math.round(((Date.now() - t0) / 1000 / estPrefill) * 100)) : null;
+        onDelta({ type: "progress", phase: "prompt", ...(pct != null ? { pct } : {}), elapsedSec });
+      } else {
+        const pct = Math.min(99, Math.round((chunks / Math.max(1, maxTokens)) * 100));
+        onDelta({ type: "progress", phase: "generating", tokens: chunks, maxTokens, pct, elapsedSec });
+      }
+    } catch {}
+  }, hbMs) : null;
+  if (hbTimer && typeof hbTimer.unref === "function") hbTimer.unref();
   const lost = (e) => {
     if (signal && signal.aborted) return e; // hard abort: keep its reason (time limit, cluster lost)
     const code = (e && e.cause && (e.cause.code || e.cause.message)) || (e && e.message) || "connection error";
@@ -603,8 +665,9 @@ async function lmChatStream(base, config, { model, messages, maxTokens, temperat
     CL.recordSpeed(base, { tg, pp });
     const dps = Number(timings && timings.predicted_per_second);
     const toolCalls = tcAcc.size ? normalizeBackendToolCalls([...tcAcc.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v)) : null;
-    return { text, reasoning, toolCalls, finish: partial ? "time_limit" : finish, usage: rawUsage, timings, partial, reasoningTokens: rChunks, decodeTps: dps > 0 && Number.isFinite(dps) ? dps : null };
+    return { text, reasoning, toolCalls, finish: partial ? "time_limit" : finish, usage: rawUsage, timings, partial, reasoningTokens: rChunks, decodeTps: dps > 0 && Number.isFinite(dps) ? dps : null, promptTps: pp > 0 && Number.isFinite(pp) ? pp : null };
   } finally {
+    if (hbTimer) clearInterval(hbTimer);
     if (timer) clearTimeout(timer);
     if (signal) signal.removeEventListener("abort", relay);
     ac.abort(); // releases the socket (llama-server cancels the task)
@@ -636,7 +699,7 @@ async function runJob(job, ctx) {
   need(ctx.policy.allowedJobTypes.includes(job.tool), "job type not allowed by the PC owner");
   const ac = new AbortController();
   const progress = { at: 0 }; // time of the last streamed token (0 = none yet)
-  const limit = Math.min(600, Number(job.timeLimitSec) || 120) * 1000;
+  const limit = Math.min(3600, Number(job.timeLimitSec) || 120) * 1000;
   const t = setTimeout(() => ac.abort(), limit);
   // A cluster front that loses a shard mid-job hangs instead of failing: watch it and abort fast (nothing is committed).
   let stopWatch = null;
@@ -651,4 +714,4 @@ async function runJob(job, ctx) {
   }
 }
 
-module.exports = { publicUsage, readChatChoice, runJob, handlers, redactBackendDetail, cpuTask, defaultLlmMaxTokens, llmRetryBudget, timeBudgetTokens, preflightLlm, promptFit };
+module.exports = { publicUsage, readChatChoice, runJob, handlers, redactBackendDetail, cpuTask, defaultLlmMaxTokens, llmRetryBudget, timeBudgetTokens, estimateLlmFit, preflightLlm, promptFit };

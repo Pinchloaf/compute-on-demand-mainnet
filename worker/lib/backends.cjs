@@ -246,6 +246,27 @@ function clusterJobLimitSec(config, roomSec) {
   const room = Number.isFinite(Number(roomSec)) ? Number(roomSec) : Infinity;
   return Math.max(20, Math.min(cl.jobTimeLimitSec, Math.floor(room)));
 }
+/**
+ * Job execution time limit tied to the escrow deadline (roomSec = seconds remaining until on-chain deadline).
+ * Leaves a safety margin of max(30 s, 10%) for delivery + settlement, with a configurable hard cap
+ * (config.jobTimeLimitSec, config.backends.lmstudio.jobTimeLimitSec, or COD_JOB_TIME_LIMIT_SEC; default 1800 s).
+ * When roomSec is omitted, falls back to the legacy 120 s limit (or override if lower).
+ */
+function jobTimeLimitSec(config, roomSec, { tool } = {}) {
+  const lm = config && config.backends && config.backends.lmstudio;
+  const rawOverride = config && config.jobTimeLimitSec != null ? config.jobTimeLimitSec
+    : lm && lm.jobTimeLimitSec != null ? lm.jobTimeLimitSec
+    : process.env.COD_JOB_TIME_LIMIT_SEC;
+  const ov = Number(rawOverride);
+  const hardCap = Number.isFinite(ov) && ov > 0 ? Math.min(3600, Math.floor(ov)) : 1800;
+  const cl = tool === "llm_chat" ? CL.clusterConfig(lm) : null;
+  const cap = cl ? Math.min(cl.jobTimeLimitSec, hardCap) : hardCap;
+  if (roomSec == null || !Number.isFinite(Number(roomSec))) return Math.max(20, Math.min(cap, 120));
+  const room = Number(roomSec);
+  const margin = Math.max(30, Math.round(room * 0.10));
+  const usable = Math.floor(room - margin);
+  return Math.max(20, Math.min(cap, usable));
+}
 async function probeWhisper(cfg, config) {
   if (!cfg.enabled) return { ok: false, reason: "disabled" };
   try {
@@ -393,4 +414,4 @@ function suggestConcurrency(backends, env = process.env) {
   return { value: 1, why: `${l.server || "LLM server"} does not report its parallelism (set COD_LMS_PARALLEL or --max-concurrent N)` };
 }
 
-module.exports = { clusterHealth, clusterJobLimitSec, publicModelId, backendModelId, isPathId, suggestConcurrency, probeAll, probeComfy, probeLmStudio, probeToolSupport, probeWhisper, runnableTypes, loadWorkflow, workflowHash, fill, Comfy, checkUrl, REMBG_CLASSES };
+module.exports = { clusterHealth, clusterJobLimitSec, jobTimeLimitSec, publicModelId, backendModelId, isPathId, suggestConcurrency, probeAll, probeComfy, probeLmStudio, probeToolSupport, probeWhisper, runnableTypes, loadWorkflow, workflowHash, fill, Comfy, checkUrl, REMBG_CLASSES };

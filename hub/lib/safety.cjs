@@ -377,13 +377,32 @@ function exceedsFree(tool, a = {}, pricing) {
   return false;
 }
 
+function llmInputChars(args = {}) {
+  if (args.input_chars != null && Number.isFinite(Number(args.input_chars))) {
+    return Math.min(400000, Math.max(0, Math.floor(Number(args.input_chars))));
+  }
+  if (!Array.isArray(args.messages)) return 0;
+  let chars = 0;
+  for (const m of args.messages) {
+    if (!m || typeof m !== "object") continue;
+    if (typeof m.content === "string") chars += m.content.length;
+    if (Array.isArray(m.tool_calls)) chars += JSON.stringify(m.tool_calls).length;
+  }
+  if (Array.isArray(args.tools)) chars += JSON.stringify(args.tools).length;
+  return Math.min(400000, chars);
+}
+
 function priceUsd(pricing, tool, args = {}) {
   const t = pricing.tools[tool];
   if (!t) throw bad("Unknown tool", 404);
   let usd = Number(t.usd) || 0;
   if (tool === "generate_image") usd += Number(t.usdPerMegapixelStep || 0) * ((args.width * args.height) / 1e6) * args.steps;
   if (tool === "upscale_image") usd += Number(t.usdPerOutputMegapixel || 0) * args.input_megapixels * args.scale * args.scale;
-  if (tool === "llm_chat") usd += Number(t.usdPer1kTokens || 0) * (args.max_tokens / 1000);
+  if (tool === "llm_chat") {
+    usd += Number(t.usdPer1kTokens || 0) * ((Number(args.max_tokens) || 0) / 1000);
+    const inChars = llmInputChars(args);
+    if (inChars > 0) usd += Number(t.usdPer1kInputTokens || 0) * (inChars / 4000);
+  }
   if (tool === "transcribe_audio") usd += Number(t.usdPerMinute || 0) * (args.duration_seconds / 60);
   if (t.usdMax != null) usd = Math.min(usd, Number(t.usdMax));
   return Math.round(usd * 1e6) / 1e6;
@@ -637,4 +656,4 @@ function validateResult(tool, args, result, pricing) {
   return { ok: false, hard: true, reason: "unknown tool" };
 }
 
-module.exports = { normalizeArgs, coerceLlmChatMessages, isLlmV11, normalizeToolCalls, validateToolCalls, hasLlmContent, exceedsFree, priceUsd, makeContentFilter, validateResult, pngInfo, imageInfo, audioMinSeconds, cpuTask, CPU_TASKS, DEFAULT_LLM_MAX_TOKENS, bad };
+module.exports = { normalizeArgs, coerceLlmChatMessages, isLlmV11, normalizeToolCalls, validateToolCalls, hasLlmContent, exceedsFree, priceUsd, llmInputChars, makeContentFilter, validateResult, pngInfo, imageInfo, audioMinSeconds, cpuTask, CPU_TASKS, DEFAULT_LLM_MAX_TOKENS, bad };
