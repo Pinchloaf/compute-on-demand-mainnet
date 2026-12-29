@@ -568,7 +568,7 @@ function pngComplete(buf) {
 function canonicalizeJson(input) {
   const markers = [];
   let rewritten = "", i = 0, str = false;
-  const text = String(input); let nonce; do { nonce = crypto.randomBytes(16).toString("hex"); } while (text.includes(nonce)); const markerPrefix = "\u0000INT" + nonce + ":"; const markerRe = new RegExp("^\u0000INT" + nonce + ":(\d+)\u0000$");
+  const text = String(input); let nonce; do { nonce = crypto.randomBytes(16).toString("hex"); } while (text.includes(nonce)); const markerPrefix = "\u0000INT" + nonce + ":"; const markerRe = new RegExp("^\u0000INT" + nonce + ":([0-9]+)\u0000$");
   while (i < text.length) {
     const c = text[i];
     if (str) {
