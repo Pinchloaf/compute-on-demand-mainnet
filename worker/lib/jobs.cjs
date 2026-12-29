@@ -46,7 +46,7 @@ function cpuTask(task, input) {
 function canonicalizeJson(input) {
   const markers = [];
   let rewritten = "", i = 0, str = false;
-  const text = String(input);
+  const text = String(input); let nonce; do { nonce = crypto.randomBytes(16).toString("hex"); } while (text.includes(nonce)); const markerPrefix = "\u0000INT" + nonce + ":"; const markerRe = new RegExp("^\u0000INT" + nonce + ":([0-9]+)\u0000$");
   while (i < text.length) {
     const c = text[i];
     if (str) {
@@ -66,7 +66,7 @@ function canonicalizeJson(input) {
       if (/^-?\d+$/.test(tok)) {
         const bi = BigInt(tok);
         if (bi > BigInt(Number.MAX_SAFE_INTEGER) || bi < BigInt(Number.MIN_SAFE_INTEGER)) {
-          rewritten += JSON.stringify("\u0000INT" + markers.length + "\u0000");
+          rewritten += JSON.stringify(markerPrefix + markers.length + "\u0000");
           markers.push(tok);
           continue;
         }
@@ -75,7 +75,7 @@ function canonicalizeJson(input) {
     } else (rewritten += c), (i += 1);
   }
   const restore = (v) => {
-    if (typeof v === "string" && /^\u0000INT\d+\u0000$/.test(v)) return { __rawInt: markers[Number(v.slice(4, -1))] };
+    if (typeof v === "string") { const m = markerRe.exec(v); if (m) return { __rawInt: markers[Number(m[1])] }; }
     if (Array.isArray(v)) return v.map(restore);
     if (v && typeof v === "object") return Object.fromEntries(Object.keys(v).map((k) => [k, restore(v[k])]));
     return v;
