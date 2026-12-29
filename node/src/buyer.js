@@ -303,7 +303,7 @@ export class Buyer {
       // explicit "busy" from a provider that would have taken the bid: not a failure, a reason to wait and bid again
       // "daily_limit": the owner's daily job cap is spent; waiting won't help, but the buyer can say why nothing came back
       // "no_deposit" (launch L-12): would take it, but only as a non-disputable job (its dispute deposit is too small)
-      if ((acc.reason === "busy" || acc.reason === "daily_limit" || acc.reason === "no_deposit" || acc.reason === "no_gas") && !(pb.declines || (pb.declines = [])).some((d) => d.peerId === acc.peerId)) pb.declines.push({ peerId: acc.peerId, wallet: acc.wallet, reason: acc.reason, running: Number(acc.running) || 0, held: Number(acc.held) || 0, max: Number(acc.max) || null });
+      if ((acc.reason === "busy" || acc.reason === "daily_limit" || acc.reason === "no_deposit" || acc.reason === "no_gas" || acc.reason === "below_gas_cost") && !(pb.declines || (pb.declines = [])).some((d) => d.peerId === acc.peerId)) pb.declines.push({ peerId: acc.peerId, wallet: acc.wallet, reason: acc.reason, running: Number(acc.running) || 0, held: Number(acc.held) || 0, max: Number(acc.max) || null });
       return { ok: true };
     }
     // R2-5: accepts are signed but peer ids are free. One accept per peer and at most 256 per bid; each one costs a registry
@@ -731,6 +731,11 @@ export class Buyer {
     return false;
   }
   unfilled(b, tool, args, trustedOnly) {
+    const out = this._unfilled(b, tool, args, trustedOnly);
+    if (b.declines && b.declines.length && !out.declines) return { ...out, declines: b.declines };
+    return out;
+  }
+  _unfilled(b, tool, args, trustedOnly) {
     const dropped = b.dropped && b.dropped.length ? b.dropped : undefined;
     if (!dropped && b.declines && b.declines.length && b.declines.every((d) => d.reason === "daily_limit")) {
       return { status: "unfilled", dailyLimit: true, bidId: b.bidId, maxPriceUsd: b.maxPriceUsd, lockedUsd: 0, reason: `every provider that would take the job has reached its daily job limit (${b.declines.length} answered); try again tomorrow or with another provider; nothing was locked`, declines: b.declines, suggestion: this.book.quote(tool, args, { trustedOnly }) };
@@ -741,6 +746,9 @@ export class Buyer {
     if (!dropped && b.declines && b.declines.length && b.declines.every((d) => d.reason === "busy")) {
       const q = b.declines.map((d) => `${String(d.peerId).slice(-6)}: ${d.running} running${d.held ? ` + ${d.held} held` : ""} of ${d.max ?? "?"}`).join("; ");
       return { status: "unfilled", busy: true, bidId: b.bidId, maxPriceUsd: b.maxPriceUsd, lockedUsd: 0, reason: `every provider that would take the job is busy (${q}); nothing was locked`, declines: b.declines, suggestion: this.book.quote(tool, args, { trustedOnly }) };
+    }
+    if (!dropped && b.declines && b.declines.length && b.declines.every((d) => d.reason === "below_gas_cost")) {
+      return { status: "unfilled", bidId: b.bidId, maxPriceUsd: b.maxPriceUsd, lockedUsd: 0, reason: "below_gas_cost", declines: b.declines, note: "Providers declined because the payout after the tip is less than the gas needed to commit the result; nothing was locked.", suggestion: this.book.quote(tool, args, { trustedOnly }) };
     }
     if (!dropped && b.declines && b.declines.length) {
       const counts = {};
@@ -948,13 +956,13 @@ export class Buyer {
         await this.closeBid(b.bidId, "expired");
         const busy = tried.filter((t) => t.code === "provider_busy").length;
         const out = tried.length
-          ? { status: "unfilled", bidId: b.bidId, maxPriceUsd: b.maxPriceUsd, lockedUsd: 0, reason: `${busy ? "every provider that accepted is busy" : "no provider that accepted could take the job"} (${[...new Set(tried.map((t) => String(t.reason).replace(/;?\s*nothing was locked\.?/gi, "")))].slice(0, 4).join("; ")}); nothing was locked, retry shortly`, busy: busy > 0 || undefined, dropped: tried.map((t) => ({ peerId: t.peerId, wallet: t.wallet, reason: t.reason })), suggestion: this.book.quote(tool, args, { trustedOnly }) }
+          ? { status: "unfilled", ...(b.declines?.length ? { declines: b.declines } : {}), bidId: b.bidId, maxPriceUsd: b.maxPriceUsd, lockedUsd: 0, reason: `${busy ? "every provider that accepted is busy" : "no provider that accepted could take the job"} (${[...new Set(tried.map((t) => String(t.reason).replace(/;?\s*nothing was locked\.?/gi, "")))].slice(0, 4).join("; ")}); nothing was locked, retry shortly`, busy: busy > 0 || undefined, dropped: tried.map((t) => ({ peerId: t.peerId, wallet: t.wallet, reason: t.reason })), suggestion: this.book.quote(tool, args, { trustedOnly }) }
           : { ...this.unfilled({ ...b, dropped: [...(b.dropped || []), ...b.accepts.map((x) => ({ peerId: x.peerId, wallet: x.wallet, reason: "not usable for this piece" }))] }, tool, args, trustedOnly) };
         onUpdate?.(out);
         return out;
       }
       if (res.jobId) await this.publishFill(b.bidId, tool, a.priceUsd, a.wallet, res.jobId, { model: a.pin.model && a.pin.model.id, accept: a.signed });
-      const out = { ...res, market: { bidId: b.bidId, maxPriceUsd: b.maxPriceUsd, filledUsd: a.priceUsd, referenceUsd: a.pin.refUsd, want: Object.keys(want).length ? want : undefined, accepts: b.accepts.map((x) => ({ peerId: x.peerId, priceUsd: x.priceUsd, effectiveUsd: Math.round(x.effectiveUsd * 1e6) / 1e6, quality: x.quality ? x.quality.stars : null, ratings: x.quality ? x.quality.ratings : 0, meetsMin: x.meetsMin, model: x.pin.model ? x.pin.model.id : undefined, trusted: x.chain.trusted, score: x.chain.score })), dropped: b.dropped && b.dropped.length ? b.dropped : undefined, busySkipped: tried.length ? tried.map((t) => ({ peerId: t.peerId, reason: t.reason })) : undefined } };
+      const out = { ...res, ...(b.declines?.length ? { declines: b.declines } : {}), market: { bidId: b.bidId, maxPriceUsd: b.maxPriceUsd, filledUsd: a.priceUsd, referenceUsd: a.pin.refUsd, want: Object.keys(want).length ? want : undefined, accepts: b.accepts.map((x) => ({ peerId: x.peerId, priceUsd: x.priceUsd, effectiveUsd: Math.round(x.effectiveUsd * 1e6) / 1e6, quality: x.quality ? x.quality.stars : null, ratings: x.quality ? x.quality.ratings : 0, meetsMin: x.meetsMin, model: x.pin.model ? x.pin.model.id : undefined, trusted: x.chain.trusted, score: x.chain.score })), dropped: b.dropped && b.dropped.length ? b.dropped : undefined, busySkipped: tried.length ? tried.map((t) => ({ peerId: t.peerId, reason: t.reason })) : undefined } };
       onUpdate?.(out);
       return out;
     }
@@ -1038,7 +1046,7 @@ export class Buyer {
     try {
       // a direct quote (no accepted bid) proves its wallet with a signed hold_auth, else the provider holds no slot (R1-1)
       const auth = q.bidId ? undefined : await signOffer(this.signer, { v: 1, kind: "hold_auth", jobId: String(q.specHash).toLowerCase(), peerId: this.p2p.peerId, wallet: this.signer.address, escrow: this.cfg.escrow, chainId: this.cfg.chainId, ts: Date.now() });
-      await this.p2p.request(p.peerId, PROTO.job, { type: "reserve", tool: q.tool, specHash: q.specHash, bidId: q.bidId || undefined, ...(auth ? { auth } : {}), ...(q.tool === "llm_chat" && q.args ? (SEAL.isPubHex(q.jobKey) ? { sealedArgs: SEAL.seal({ args: q.args }, q.jobKey, SEAL.reserveAad(q.tool, q.specHash)) } : { args: q.args }) : {}) }, { addrs: p.addrs, timeoutMs: 20000 });
+      await this.p2p.request(p.peerId, PROTO.job, { type: "reserve", tool: q.tool, specHash: q.specHash, bidId: q.bidId || undefined, ...(!q.bidId && q.priceUsd != null ? { priceUsd: q.priceUsd } : {}), ...(auth ? { auth } : {}), ...(q.tool === "llm_chat" && q.args ? (SEAL.isPubHex(q.jobKey) ? { sealedArgs: SEAL.seal({ args: q.args }, q.jobKey, SEAL.reserveAad(q.tool, q.specHash)) } : { args: q.args }) : {}) }, { addrs: p.addrs, timeoutMs: 20000 });
     } catch (e) {
       const m = String(e && e.message);
       if (/unknown request/i.test(m)) return;

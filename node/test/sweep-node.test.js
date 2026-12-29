@@ -168,6 +168,7 @@ test("SWEEP-N2 (fixed): relayers are picked at random, a failing one is dropped,
     findProviders: async () => { throw new Error("DHT must not be asked when relayers are pinned"); },
     request: async (peer) => { seen2.push(peer); throw new Error("down"); },
   } });
+  g2.c = { ...g2.c, escrow: { jobs: async () => ({ status: 2n }) } };
   await assert.rejects(g2.release(1));
   assert.deepEqual(seen2, [pid("PQN")]);
 });

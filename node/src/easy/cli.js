@@ -10,10 +10,12 @@
 // Data: COD_EASY_HOME (default ~/.compute-on-demand). Base Sepolia testnet, unless this is the reviewed mainnet release
 // (network.json "releaseChannel": "mainnet", Base mainnet 8453).
 
+import { printReadable, declineText } from "../decline-text.js";
+
 const USAGE = "usage: cli.js setup | mcp | proxy [--port 4141] [--show-token] [--openclaw-config] | seller | status [--json] | start | stop | pause | resume | enable | gaming [status|on|off] | connect | disconnect | mcp-entry";
 const [cmd, ...rest] = process.argv.slice(2);
 const has = (f) => rest.includes(f);
-const print = (o) => console.log(typeof o === "string" ? o : JSON.stringify(o, null, 2));
+const print = printReadable;
 
 async function main() {
   // Print usage before loading setup/wallet modules so `cli.js` with no args works on a fresh checkout.
@@ -135,6 +137,6 @@ async function main() {
   }
 }
 main().catch((e) => {
-  console.error("compute-on-demand: " + e.message);
+  console.error("compute-on-demand: " + declineText(e.message));
   process.exit(1);
 });

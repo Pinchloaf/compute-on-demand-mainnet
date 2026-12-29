@@ -445,6 +445,7 @@ export class BatchRunner {
         att.state = "no_delivery"; att.error = out.error; pending("refund"); strike("no delivery"); return "redo";
       case "unfilled":
         att.state = "unfilled"; att.reason = out.reason; att.dropped = out.dropped;
+        if (out.declines?.length) att.declines = out.declines;
         if (att.budgetLimited) { s.reason = `budget_exhausted (only $${att.bidMaxUsd} of the budget was left and no provider accepted that)`; return "terminal"; }
         return "redo";
       case "exception":

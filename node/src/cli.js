@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // cod-node: decentralized Compute on Demand node (wallet, worker, buyer MCP, bootstrap/relay).
 import fs from "node:fs";
+import { printReadable, declineText } from "./decline-text.js";
 import path from "node:path";
 import { ethers } from "ethers";
 import { createCodNode, isPrivateIPv4, safeLogText } from "./p2p.js";
@@ -56,7 +57,7 @@ const flag = (k) => {
   const i = args.indexOf("--" + k);
   return i < 0 ? undefined : args[i + 1] && !args[i + 1].startsWith("--") ? args[i + 1] : true;
 };
-const print = (o) => console.log(JSON.stringify(o, (k, v) => (typeof v === "bigint" ? v.toString() : v), 2));
+const print = printReadable;
 
 async function main() {
   const [cmd, sub] = args;
@@ -238,6 +239,6 @@ async function main() {
   console.log(HELP);
 }
 main().catch((e) => {
-  console.error("cod-node: " + e.message);
+  console.error("cod-node: " + declineText(e.message));
   process.exit(1);
 });

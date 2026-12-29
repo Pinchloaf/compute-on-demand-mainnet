@@ -4,6 +4,7 @@ import { modelKey } from "./models.js";
 import { revealHidden } from "./p2p.js";
 import { hasRemoteImage } from "./remote-image.js";
 import readline from "node:readline";
+import { readableDeclines, declineText } from "./decline-text.js";
 import path from "node:path";
 import { Runtime, home } from "./context.js";
 import { saveAsk } from "./provider.js";
@@ -383,10 +384,10 @@ export async function runStdio(env = process.env, { worker = false, toolList = n
       if (badId.length) return send({ jsonrpc: "2.0", id, error: { code: -32602, message: `${badId.join(", ")} must be a string` } });
       const stopProgress = startProgress(send, progressTokenOf(params), { name: params.name || "tool" });
       try {
-        const out = withFundingHint(rt, t.name, await gate.call(raw.find((x) => x.name === t.name) || t, args, raw));
+        const out = readableDeclines(withFundingHint(rt, t.name, await gate.call(raw.find((x) => x.name === t.name) || t, args, raw)));
         return send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(out, (k, v) => (typeof v === "bigint" ? v.toString() : v), 2) }], structuredContent: JSON.parse(JSON.stringify(out, (k, v) => (typeof v === "bigint" ? v.toString() : v))) } });
       } catch (e) {
-        return send({ jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: fundingErrorHint(rt, e.message) }], structuredContent: { error: fundingErrorHint(rt, e.message), code: e.code } } });
+        return send({ jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: declineText(fundingErrorHint(rt, e.message)) }], structuredContent: { error: declineText(fundingErrorHint(rt, e.message)), code: e.code } } });
       } finally {
         stopProgress();
       }

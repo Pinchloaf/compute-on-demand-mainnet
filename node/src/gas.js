@@ -8,6 +8,7 @@
 import { ethers } from "ethers";
 import { PROTO } from "./p2p.js";
 import { contracts, chainNow } from "./chain.js";
+import { waitForRelease } from "./gas-cost.js";
 
 export const RELAYER_CAP = "/cod/relayer";
 // op -> contract. "appeals.<fn>" names a VerdictAppeals function (the escrow has functions with the same names).
@@ -342,6 +343,9 @@ export class GasRouter {
     return this.relayOrSelf("commitResultWithSig", [String(id), resultHash, sig], undefined, () => this.c.escrow.commitResult(id, resultHash));
   }
   async release(id) {
+    if (this.c && this.c.escrow && typeof this.c.escrow.jobs === "function") {
+      await waitForRelease(this.c.escrow, id, this.releaseWait || {});
+    }
     if (!(await this.gasless())) return this.direct(this.c.escrow.release(id));
     const sig = await this.signer.signTypedData(this.dom("CodJobEscrow", this.cfg.escrow), { Release: [{ name: "id", type: "uint256" }] }, { id: BigInt(id) });
     return this.relay("releaseWithSig", [String(id), sig]);

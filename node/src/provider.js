@@ -20,6 +20,7 @@ import { judge, cappedTokens } from "./verify.js";
 import { JudgeWindow, applyTextWindow } from "./judge-window.js";
 import { isSequencerGrace } from "./dispute-adapter.js";
 import { GasRouter } from "./gas.js";
+import { belowGasCost } from "./gas-cost.js";
 import { DrawKeeper } from "./keeper.js";
 import { gpuClaimCheck, modelCatalog, modelKind, pickModel } from "./models.js";
 // Audit #5: a session claim that keeps failing is retried with back-off (15 s .. 30 min) up to this many times.
@@ -770,6 +771,15 @@ export class ProviderNode {
         return dbg("mining deadline");
       }
     }
+    if (msg.tool !== "host") {
+      const low = await this.gasCostProblem(units(priceUsd));
+      if (low) {
+        this.log("[" + this.name + "] bid " + msg.bidId + " declined: " + low);
+        const dec = await signOffer(this.signer, { v: 1, kind: "decline", reason: "below_gas_cost", bidId: msg.bidId, peerId: this.p2p.peerId, wallet: this.address, chainId: this.cfg.chainId, ts: Date.now() });
+        await this.p2p.request(msg.peerId, PROTO.market, dec, { timeoutMs: 10000, addrs: this.bidAddrs(msg) }).catch(() => {});
+        return;
+      }
+    }
     this.accepted.set(msg.bidId, { peerId: msg.peerId, priceUsd, priceKey: msg.tool === "host" ? ref.specHash : stableKey(pub), buyer: msg.wallet.toLowerCase(), tool: msg.tool, until: Math.min(Number(msg.expiresAt), Date.now() + 3600e3) + 15 * 60e3 });
     this.pruneAccepted();
     this.stats.accepted += 1;
@@ -976,6 +986,13 @@ export class ProviderNode {
     return ok;
   }
 
+  async gasCostProblem(amount) {
+    const low = await belowGasCost(this.gas, amount);
+    if (!low) return null;
+    this.stats.declinedBelowGasCost = (this.stats.declinedBelowGasCost || 0) + 1;
+    return "below_gas_cost: payout $" + usd(low.net) + " after the 2% tip is less than the estimated commit gas $" + low.costUsd.toFixed(6);
+  }
+
   // ------------------------------------------------------------ capacity holds (issue #19)
   // An accept promises nothing about capacity (many bids can be accepted at once), so the buyer asks for a
   // short HOLD before it locks any USDC. The hold counts as a busy slot for every other bid / hold / run, is
@@ -1049,6 +1066,13 @@ export class ProviderNode {
       }
     }
     if (!this.capsNow.runnable.includes(tool)) throw Object.assign(new Error(`not accepting: ${tool} is not offered by this worker`), { code: "policy" });
+    if (tool !== "host" && wallet) {
+      const amount = bid ? units(bid.priceUsd) : (req.priceUsd != null && Number.isFinite(Number(req.priceUsd)) && Number(req.priceUsd) > 0 ? units(req.priceUsd) : null);
+      if (amount != null) {
+        const low = await this.gasCostProblem(amount);
+        if (low) throw Object.assign(new Error(low), { code: "below_gas_cost" });
+      }
+    }
     if (!(await this.canCommitGas())) throw Object.assign(new Error("no_gas: this provider cannot pay gas to commit a result and no gas relayer is reachable"), { code: "no_gas" });
     // Issue #21: a prompt that cannot fit the model's context window is refused HERE, before the buyer locks USDC
     // (the same byte-based estimate / exact tokenizer count the run uses), not after the escrow is Funded.
@@ -1099,9 +1123,17 @@ export class ProviderNode {
   servingCtx() { return [...(this.serving || new Map()).values()]; }
   async onJobInner(req, from, streamIo = null) {
     if (req.type === "quote") {
-      if (req.price !== undefined && req.args === undefined) return this.quoteSealed(req, from);
-      if (this.refusePlaintext) throw Object.assign(new Error("plaintext job arguments are refused by this worker: ask for a sealed quote (price)"), { code: "plaintext_refused" });
-      return this.quoteFor(req.tool, req.args);
+      let quoted;
+      if (req.price !== undefined && req.args === undefined) quoted = this.quoteSealed(req, from);
+      else {
+        if (this.refusePlaintext) throw Object.assign(new Error("plaintext job arguments are refused by this worker: ask for a sealed quote (price)"), { code: "plaintext_refused" });
+        quoted = this.quoteFor(req.tool, req.args);
+      }
+      if (quoted.tool !== "host") {
+        const low = await this.gasCostProblem(units(quoted.priceUsd));
+        if (low) throw Object.assign(new Error(low), { code: "below_gas_cost" });
+      }
+      return quoted;
     }
     if (req.type === "ack") return this.ackResult(req, from);
     if (req.type === "reserve") return this.reserve(req, from);
