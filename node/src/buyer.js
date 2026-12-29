@@ -303,7 +303,7 @@ export class Buyer {
       // explicit "busy" from a provider that would have taken the bid: not a failure, a reason to wait and bid again
       // "daily_limit": the owner's daily job cap is spent; waiting won't help, but the buyer can say why nothing came back
       // "no_deposit" (launch L-12): would take it, but only as a non-disputable job (its dispute deposit is too small)
-      if ((acc.reason === "busy" || acc.reason === "daily_limit" || acc.reason === "no_deposit") && !(pb.declines || (pb.declines = [])).some((d) => d.peerId === acc.peerId)) pb.declines.push({ peerId: acc.peerId, wallet: acc.wallet, reason: acc.reason, running: Number(acc.running) || 0, held: Number(acc.held) || 0, max: Number(acc.max) || null });
+      if ((acc.reason === "busy" || acc.reason === "daily_limit" || acc.reason === "no_deposit" || acc.reason === "no_gas") && !(pb.declines || (pb.declines = [])).some((d) => d.peerId === acc.peerId)) pb.declines.push({ peerId: acc.peerId, wallet: acc.wallet, reason: acc.reason, running: Number(acc.running) || 0, held: Number(acc.held) || 0, max: Number(acc.max) || null });
       return { ok: true };
     }
     // R2-5: accepts are signed but peer ids are free. One accept per peer and at most 256 per bid; each one costs a registry
@@ -813,7 +813,48 @@ export class Buyer {
    * Without a caller pick (run_batch has its own), prefer the best-ranked accept this buyer is not already running a job
    * with; every accept is within the buyer's max price. COD_SPREAD_PICKS=0 turns it off.
    */
+  /**
+   * COD-198: automatic retry on another provider. A funded job that stalls (no progress heartbeat for ~45 s on a
+   * streamed llm_chat), is not delivered, or ends with no result committed is posted again, excluding the provider(s)
+   * that failed it. Default 2 retries; opts.retries or COD_JOB_RETRIES sets the count, 0 disables.
+   * The failed escrow cannot be refunded early: it stays Funded until its deadline and is then refunded by the usual
+   * refund / auto-refund sweep (it is kept in `retries`). If that provider commits a result after the retry was posted,
+   * the original job follows the normal rules (Committed, then paid at release or finalize, or challenged): the buyer
+   * can then have paid for both jobs. Only jobs still Funded with nothing committed are retried.
+   */
   async runJob(tool, args, opts = {}) {
+    const raw = opts.retries ?? process.env.COD_JOB_RETRIES;
+    let max = raw == null || raw === "" ? 2 : Math.floor(Number(raw));
+    if (!Number.isFinite(max) || max < 0) max = 2;
+    max = Math.min(max, 5);
+    if (opts.peer || max === 0 || tool === "host") return this._runJobSpread(tool, args, opts);
+    const exclude = [...(opts.exclude || [])];
+    const retries = [];
+    for (let attempt = 0; ; attempt++) {
+      const left = max - attempt;
+      const out = await this._runJobSpread(tool, args, { ...opts, exclude: [...exclude], abortOnStall: left > 0 });
+      const why = left > 0 && out && out.jobId ? await this.retryReason(out) : null;
+      if (!why) {
+        if (!retries.length || !out || typeof out !== "object") return out;
+        return { ...out, retries, retryNote: `retried ${retries.length} time(s) on another provider; each earlier job stays in escrow until its deadline and is refunded then (automatically where auto-refund is on) unless that provider commits a result late, in which case the normal payment / dispute rules apply to it` };
+      }
+      const rec = this.jobs && this.jobs.get(out.jobId);
+      const peer = (rec && rec.peer) || {};
+      for (const x of [peer.peerId, peer.wallet]) if (x) exclude.push(String(x));
+      retries.push({ jobId: String(out.jobId), status: out.status, reason: why, provider: peer.wallet || peer.peerId || null, deadline: out.deadline ?? null, refund: "not refundable before its deadline; refunded at the deadline (call job_refund / refund after it, or let auto-refund do it)" });
+      this.log(`[buyer] job #${out.jobId} ${why}; retrying on another provider (${left} retr${left === 1 ? "y" : "ies"} left). The original escrow is refunded at its deadline.`);
+      opts.onUpdate?.({ status: "Retrying", retryOf: String(out.jobId), reason: why, retries: retries.length });
+    }
+  }
+  /** Why a finished attempt should be retried elsewhere, or null. Only a job still Funded with nothing committed. */
+  async retryReason(out) {
+    if (!out || typeof out !== "object" || out.verified || out.result !== undefined) return null;
+    if (out.status !== "Funded" && out.status !== "Stalled") return null;
+    const j = await this.c.escrow.jobs(out.jobId).catch(() => null);
+    if (!j || JOB_STATUS[Number(j.status)] !== "Funded" || (j.resultHash && j.resultHash !== ethers.ZeroHash)) return null;
+    return out.status === "Stalled" ? "stalled (no progress heartbeat from the provider)" : "provider did not deliver and committed no result";
+  }
+  async _runJobSpread(tool, args, opts = {}) {
     if (opts.pick || process.env.COD_SPREAD_PICKS === "0") return this._runJob(tool, args, opts);
     this.activeWith ||= new Map();
     const held = [];
@@ -832,7 +873,7 @@ export class Buyer {
       for (const w of held) { const n = (this.activeWith.get(w) || 1) - 1; if (n > 0) this.activeWith.set(w, n); else this.activeWith.delete(w); }
     }
   }
-  async _runJob(tool, args, { capability, peer, maxPriceUsd, release = true, asyncRelease = false, onReleaseError = null, onDelta = null, onProgress = null, stallTimeoutMs = null, trustedOnly = false, disputable = this.disputableDefault, ttlSec, collectMs, want = {}, onUpdate, maxResultBytes, exclude = null, pick = null, deadlineSec = null, prefs = null, busyWaitMs = BUSY_WAIT_MS, requireEncryption = this.requireEncryption, confidentialOnly = false, private: isPrivate = false, parent = null } = {}) {
+  async _runJob(tool, args, { capability, peer, maxPriceUsd, release = true, asyncRelease = false, onReleaseError = null, onDelta = null, onProgress = null, stallTimeoutMs = null, trustedOnly = false, disputable = this.disputableDefault, ttlSec, collectMs, want = {}, onUpdate, maxResultBytes, exclude = null, pick = null, deadlineSec = null, prefs = null, busyWaitMs = BUSY_WAIT_MS, requireEncryption = this.requireEncryption, confidentialOnly = false, private: isPrivate = false, parent = null, abortOnStall = false } = {}) {
     if (confidentialOnly) requireEncryption = true; // a TEE job is meaningless without encrypted arguments
     const resultMax = resultLimit(maxResultBytes, this.maxResultBytes);
     ({ args, want } = this.modelRequest(tool, args, want));
@@ -893,7 +934,7 @@ export class Buyer {
         const q = { tool, args: a.pin.args, model: a.pin.model, priceUsd: a.priceUsd, priceUnits: units(a.priceUsd).toString(), wallet: a.wallet, specHash: a.pin.specHash, deadlineSec: deadlineSec || 600, bidId: b.bidId, referenceUsd: a.pin.refUsd, maxResultBytes: resultMax, jobKey: SEAL.isPubHex(a.jobKey) ? a.jobKey : undefined, requireEncryption, llmProto: a.llmProto || (offerForPeer && offerForPeer.llmProto) || null, llmStream: Boolean(a.llmStream || (offerForPeer && offerForPeer.llmStream)), ...(isPrivate ? { private: true } : {}) };
         const notify = (info) => onUpdate?.({ bidId: b.bidId, ...info });
         try {
-          res = await this.payAndRun({ peerId: a.peerId, addrs: a.addrs, wallet: a.wallet }, q, { release, asyncRelease, onReleaseError, onDelta, onProgress, stallTimeoutMs, onUpdate: notify, disputable });
+          res = await this.payAndRun({ peerId: a.peerId, addrs: a.addrs, wallet: a.wallet }, q, { release, asyncRelease, onReleaseError, onDelta, onProgress, stallTimeoutMs, onUpdate: notify, disputable, abortOnStall });
           break;
         } catch (e) {
           if (!["provider_busy", "provider_unreachable", "provider_refused"].includes(e && e.code)) throw e;
@@ -1011,7 +1052,7 @@ export class Buyer {
     const auth = await signOffer(this.signer, { v: 1, kind: "cancel_auth", jobId: String(jobId), peerId: this.p2p.peerId, wallet: this.signer.address, escrow: this.cfg.escrow, chainId: this.cfg.chainId, ts: Date.now() });
     return this.p2p.request(p.peerId, PROTO.job, { type: "cancel", jobId: String(jobId), auth }, { addrs: p.addrs, timeoutMs: 15000 });
   }
-  async payAndRun(p, q, { release = true, asyncRelease = false, onReleaseError = null, onDelta = null, onProgress = null, stallTimeoutMs = null, onUpdate, disputable = false } = {}) {
+  async payAndRun(p, q, { release = true, asyncRelease = false, onReleaseError = null, onDelta = null, onProgress = null, stallTimeoutMs = null, onUpdate, disputable = false, abortOnStall = false } = {}) {
     const done = (out) => {
       onUpdate?.(out);
       return out;
@@ -1093,7 +1134,7 @@ export class Buyer {
     this.jobs.set(jobId, { peer: p, quote: q });
     this.log(`[buyer] locked $${priceUsd} in escrow job #${jobId} for ${p.peerId.slice(-8)}`);
     onUpdate?.({ jobId, bidId: q.bidId, status: "Funded", peer: { peerId: p.peerId, addrs: p.addrs, wallet: p.wallet || q.wallet }, quote: { tool: q.tool, args: q.args, model: q.model || null, priceUsd, wallet: q.wallet, specHash: q.specHash, bidId: q.bidId || null, maxResultBytes: q.maxResultBytes, jobKey: q.jobKey, requireEncryption: q.requireEncryption, private: q.private }, deadline: now + deadlineSec, createTx: tx.hash || null });
-    const out = await this.deliver(p, q, jobId, { release, asyncRelease, onReleaseError, onDelta, onProgress, stallTimeoutMs, onUpdate, deadline: now + deadlineSec, createTx: tx.hash || null });
+    const out = await this.deliver(p, q, jobId, { release, asyncRelease, onReleaseError, onDelta, onProgress, stallTimeoutMs, onUpdate, deadline: now + deadlineSec, createTx: tx.hash || null, abortOnStall });
     return out && typeof out === "object" && q.disputable != null ? { ...out, disputable: q.disputable, ...(q.disputeNeedsEth ? { disputeNeedsEth: q.disputeNeedsEth } : {}) } : out;
   }
   /**
@@ -1101,7 +1142,7 @@ export class Buyer {
    * started before this process restarted), verify the result hash against the on-chain commitment, check the
    * receipt and the result, then release (or challenge). Shared by payAndRun and the batch resume path.
    */
-  async deliver(p, q, jobId, { release = true, asyncRelease = false, onReleaseError = null, onDelta = null, onProgress = null, stallTimeoutMs = null, onUpdate, deadline, resume = false, createTx = null } = {}) {
+  async deliver(p, q, jobId, { release = true, asyncRelease = false, onReleaseError = null, onDelta = null, onProgress = null, stallTimeoutMs = null, onUpdate, deadline, resume = false, createTx = null, abortOnStall = false } = {}) {
     const done = (out) => {
       onUpdate?.(out);
       return out;
@@ -1129,6 +1170,9 @@ export class Buyer {
         let lastFrameAt = Date.now();
         let stalled = false;
         const stallCheckEvery = Math.max(50, Math.min(5000, Math.floor(stallMs / 3)));
+        let stallReject = null;
+        const stallAbort = abortOnStall ? new Promise((_, rej) => { stallReject = rej; }) : null;
+        stallAbort?.catch(() => {});
         const stallTimer = setInterval(() => {
           const gap = Date.now() - lastFrameAt;
           if (!stalled && gap >= stallMs) {
@@ -1136,11 +1180,12 @@ export class Buyer {
             const stalledSec = Math.round(gap / 1000);
             onProgress?.({ type: "stall", stalledSec, deadline });
             onUpdate?.({ jobId, status: "Stalled", stalledSec, deadline, note: "No progress heartbeat from provider; escrow remains Funded until the on-chain deadline." });
+            if (stallReject) stallReject(Object.assign(new Error(`no progress heartbeat from provider for ${stalledSec}s`), { stalled: true }));
           }
         }, stallCheckEvery);
         if (typeof stallTimer.unref === "function") stallTimer.unref();
         try {
-          res = await this.p2p.requestStream(p.peerId, PROTO.jobStream, runReq, {
+          const streamP = this.p2p.requestStream(p.peerId, PROTO.jobStream, runReq, {
             addrs: p.addrs,
             timeoutMs: rpcTimeoutMs,
             onFrame: (frame) => {
@@ -1160,6 +1205,8 @@ export class Buyer {
               }
             },
           });
+          streamP.catch(() => {});
+          res = stallAbort ? await Promise.race([streamP, stallAbort]) : await streamP;
         } catch (se) {
           if (se && (se.name === "UnsupportedProtocolError" || /unsupported protocol/i.test(String(se.message)))) {
             res = await this.p2p.request(p.peerId, PROTO.job, runReq, { addrs: p.addrs, timeoutMs: rpcTimeoutMs });
@@ -1173,6 +1220,10 @@ export class Buyer {
       if (res && res.chunked) res = await this.pullResult(p, jobId, res, null, q.maxResultBytes);
     } catch (e0) {
       let e = e0;
+      if (e && e.stalled) {
+        const js = await this.c.escrow.jobs(jobId).catch(() => null);
+        if (js && JOB_STATUS[Number(js.status)] === "Funded") return done({ jobId, status: "Stalled", error: e.message, deadline, note: "No progress heartbeat from the provider; the job is retried on another provider when retries are left. This escrow stays Funded until its deadline and is refunded then." });
+      }
       if (e.code !== "result_too_large") {
       // The response can be lost after the provider committed (relay data/time limit, reset, our network):
       // fetch it again. If the provider refused the job outright (remote error), it won't commit: stop.

@@ -378,7 +378,7 @@ export class BatchRunner {
       return await this.buyer.runJob(p.tool, p.args, {
         maxPriceUsd: bid, trustedOnly: spec.trustedOnly, ...(spec.disputable != null ? { disputable: spec.disputable } : {}), ttlSec: spec.ttlSec || undefined, release: spec.release && p.replicate === 1, want: p.want || {}, deadlineSec: spec.deadlineSec || undefined,
         ...(spec.requireEncryption != null ? { requireEncryption: spec.requireEncryption } : {}), ...(spec.confidentialOnly ? { confidentialOnly: true } : {}), ...(spec.private ? { private: true } : {}),
-        collectMs: spec.spread ? 3500 : undefined, exclude, pick, prefs: this.#prefs(rec),
+        collectMs: spec.spread ? 3500 : undefined, exclude, pick, prefs: this.#prefs(rec), retries: 0, // the batch has its own redo / exclusion logic
         onUpdate: (info) => {
           if (info.bidId && !att.bidId) att.bidId = info.bidId;
           if (info.status === "Funded" && info.jobId && info.quote && !att.jobId) {

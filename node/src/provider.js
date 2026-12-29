@@ -751,6 +751,12 @@ export class ProviderNode {
       await this.p2p.request(msg.peerId, PROTO.market, dec, { timeoutMs: 10000, addrs: this.bidAddrs(msg) }).catch(() => {});
       return;
     }
+    if (msg.tool !== "host" && !(await this.canCommitGas())) {
+      this.stats.declinedNoGas = (this.stats.declinedNoGas || 0) + 1;
+      const dec = await signOffer(this.signer, { v: 1, kind: "decline", reason: "no_gas", bidId: msg.bidId, peerId: this.p2p.peerId, wallet: this.address, chainId: this.cfg.chainId, ts: Date.now() });
+      await this.p2p.request(msg.peerId, PROTO.market, dec, { timeoutMs: 10000, addrs: this.bidAddrs(msg) }).catch(() => {});
+      return;
+    }
     const b = await this.buyerRep(msg.wallet);
     if (Number(b.challengesLost) > this.maxBuyerLostChallenges) return; // serial frivolous challenger
     const pub = msg.tool === "host" ? ref.args : ref.pub;
@@ -944,6 +950,32 @@ export class ProviderNode {
     const priceUsd = ceil6(ref.refUsd * ratio); // this provider's ask (take-it price)
     return { tool, args: ref.args, model, priceUsd, referenceUsd: ref.refUsd, askRatio: ratio, priceUnits: units(priceUsd).toString(), wallet: this.address, specHash: ref.specHash, deadlineSec: 600, llmProto: "1.1", llmStream: true, tip: this.tipInfo() };
   }
+  /**
+   * COD-198: can this provider commit a result on-chain? Yes if its wallet holds at least GasRouter's minEth floor,
+   * or a gas relayer is configured / listed on the DHT. A gasless provider with no relayer can do the work but cannot
+   * commit it, so the buyer's escrow would sit Funded until the deadline. Cached 60 s. Unknown (RPC error) = can.
+   */
+  async canCommitGas() {
+    if (!this.gas || typeof this.gas.gasless !== "function") return true;
+    const now = Date.now();
+    if (this._gasCan && now - this._gasCan.t < 60000) return this._gasCan.ok;
+    let ok = true;
+    try {
+      if (await this.gas.gasless()) {
+        const c = await this.gas.relayerCandidates().catch((e) => (e && e.code === "no_gas" ? [] : null));
+        ok = c === null ? true : c.length > 0;
+      }
+    } catch {
+      ok = true;
+    }
+    this._gasCan = { t: now, ok };
+    if (!ok && (!this._warnedNoGas || now - this._warnedNoGas > 10 * 60e3)) {
+      this._warnedNoGas = now;
+      this.log(`[${this.name}] not taking jobs: wallet ${this.address} has less than ${ethers.formatEther(this.gas.minEth)} ETH for gas and no gas relayer is reachable, so results could not be committed. Add a little Base ETH for gas to ${this.address} (about 0.0001 ETH is plenty) or set COD_RELAYER to a gas relayer.`);
+    }
+    return ok;
+  }
+
   // ------------------------------------------------------------ capacity holds (issue #19)
   // An accept promises nothing about capacity (many bids can be accepted at once), so the buyer asks for a
   // short HOLD before it locks any USDC. The hold counts as a busy slot for every other bid / hold / run, is
@@ -1017,6 +1049,7 @@ export class ProviderNode {
       }
     }
     if (!this.capsNow.runnable.includes(tool)) throw Object.assign(new Error(`not accepting: ${tool} is not offered by this worker`), { code: "policy" });
+    if (!(await this.canCommitGas())) throw Object.assign(new Error("no_gas: this provider cannot pay gas to commit a result and no gas relayer is reachable"), { code: "no_gas" });
     // Issue #21: a prompt that cannot fit the model's context window is refused HERE, before the buyer locks USDC
     // (the same byte-based estimate / exact tokenizer count the run uses), not after the escrow is Funded.
     let pfArgs = req.args;
