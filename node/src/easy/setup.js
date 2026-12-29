@@ -575,6 +575,8 @@ function workerCmds(workers = []) {
   };
 }
 
+const splitDescription = (split) => "llama.cpp lists RPC workers first (-ts " + [...split.rpc, ...split.gpus].join(",") + "). Keep worker weights small so local GPUs hold as much of the model as fits.";
+
 /** Read current multi-machine cluster config (cluster.json + seller worker config.json). */
 export function getClusterSetup(L) {
   const clusterFile = clusterConfigPath(L);
@@ -589,6 +591,18 @@ export function getClusterSetup(L) {
   const workers = rawWorkers.flatMap((w) => { try { return [CL.parseWorkerAddress(w)]; } catch { return []; } });
   const enabled = !!(cl && cl.enabled !== false && workers.length);
   const suggested = CL.suggestTensorSplit({ localGpusGb: clusterJson?.tensorSplit?.gpus || [], workerCount: Math.max(1, workers.length) });
+  let tensorSplit = clusterJson?.tensorSplit || { rpc: suggested.rpc, gpus: suggested.gpus };
+  let splitNote = suggested.note;
+  if (clusterJson && (clusterJson.tensorSplit || rawWorkers.length)) {
+    const stored = clusterJson.tensorSplit || {};
+    const oldRpc = Array.isArray(stored.rpc) ? stored.rpc : rawWorkers.map(() => 1);
+    const rpc = [];
+    rawWorkers.forEach((w, i) => {
+      try { CL.parseWorkerAddress(w); rpc.push(oldRpc[i] ?? 1); } catch {}
+    });
+    tensorSplit = { rpc, gpus: Array.isArray(stored.gpus) ? stored.gpus : (workers.length ? [] : suggested.gpus) };
+    splitNote = splitDescription(tensorSplit);
+  }
   return {
     enabled,
     clusterFile,
@@ -600,8 +614,8 @@ export function getClusterSetup(L) {
     label: (cl && cl.label) || "LAN / Tailscale cluster",
     thinking: (cl && cl.thinking) || "auto",
     localGpusGb: (clusterJson && clusterJson.tensorSplit && clusterJson.tensorSplit.gpus) || [],
-    tensorSplit: (clusterJson && clusterJson.tensorSplit) || { rpc: suggested.rpc, gpus: suggested.gpus },
-    splitNote: suggested.note,
+    tensorSplit,
+    splitNote,
     workerCommands: workerCmds(workers),
   };
 }
@@ -624,28 +638,65 @@ export function saveClusterSetup(L, input = {}) {
     return { ok: true, enabled: false, clusterFile };
   }
   const parseNums = (v) => (Array.isArray(v) ? v : String(v || "").split(/[\s,]+/)).map(Number).filter((n) => Number.isFinite(n) && n > 0);
-  const built = CL.buildClusterFiles({
-    workers: input.workers,
-    llamaServer: input.llamaServer || "llama-server",
-    model: input.model || "",
-    alias: input.alias || "cluster-model",
-    port: Number(input.port) || 8082,
-    ctx: Number(input.ctx) || 8192,
-    parallel: Number(input.parallel) || 1,
-    localGpusGb: parseNums(input.localGpusGb),
-    workerGpusGb: parseNums(input.workerGpusGb),
-    label: input.label || "LAN / Tailscale cluster",
-    expectedTokensPerSec: Number(input.expectedTokensPerSec) || 7,
-    expectedPromptTokensPerSec: Number(input.expectedPromptTokensPerSec) || 40,
-    jobTimeLimitSec: Number(input.jobTimeLimitSec) || 120,
-    thinking: input.thinking === "off" ? "off" : "auto",
-    statusFile: path.join(L.seller, "cluster-status.json"),
-  });
-  writeJson(clusterFile, built.clusterJson);
+  // The wizard only edits some fields. Anything the caller leaves out keeps its saved value.
+  const read = readJson(clusterFile, null);
+  const prev = read && typeof read === "object" && !Array.isArray(read) ? read : null;
   const prevLm = (cfg.backends && cfg.backends.lmstudio) || {};
+  const prevCl = prevLm.cluster && typeof prevLm.cluster === "object" ? prevLm.cluster : {};
+  const has = (k) => Object.prototype.hasOwnProperty.call(input, k) && input[k] !== undefined && input[k] !== null;
+  const pick = (k, saved) => (has(k) ? input[k] : saved);
+  const prevWorkers = Array.isArray(prev?.rpc) ? prev.rpc : Array.isArray(prevCl.workers) ? prevCl.workers : [];
+  const prevSplit = prev?.tensorSplit || {};
+  const prevGpus = Array.isArray(prevSplit.gpus) ? prevSplit.gpus : [];
+  const built = CL.buildClusterFiles({
+    workers: pick("workers", prevWorkers),
+    llamaServer: pick("llamaServer", prev?.llamaServer) || "llama-server",
+    model: pick("model", prev?.model) || "",
+    alias: pick("alias", prev?.alias) || "cluster-model",
+    port: Number(pick("port", prev?.port)) || 8082,
+    ctx: Number(pick("ctx", prev?.ctx)) || 8192,
+    parallel: Number(pick("parallel", prev?.parallel)) || 1,
+    localGpusGb: parseNums(pick("localGpusGb", prevGpus)),
+    workerGpusGb: parseNums(input.workerGpusGb),
+    label: pick("label", prevCl.label) || "LAN / Tailscale cluster",
+    expectedTokensPerSec: Number(pick("expectedTokensPerSec", prevCl.expectedTokensPerSec)) || 7,
+    expectedPromptTokensPerSec: Number(pick("expectedPromptTokensPerSec", prevCl.expectedPromptTokensPerSec)) || 40,
+    jobTimeLimitSec: Number(pick("jobTimeLimitSec", prevCl.jobTimeLimitSec)) || 120,
+    thinking: pick("thinking", prevCl.thinking) === "off" ? "off" : "auto",
+    statusFile: prev?.statusFile || path.join(L.seller, "cluster-status.json"),
+  });
+  if (prev || prevWorkers.length) {
+    const oldRpc = prev && !Array.isArray(prevSplit.rpc) ? prevWorkers.map(() => 1) : Array.isArray(prevSplit.rpc) ? prevSplit.rpc : [];
+    const byWorker = new Map();
+    prevWorkers.forEach((w, i) => {
+      try {
+        const key = CL.parseWorkerAddress(w);
+        const weight = oldRpc[i];
+        if (!byWorker.has(key) && weight !== null && weight !== undefined && weight !== "" && Number.isFinite(Number(weight)) && Number(weight) >= 0)
+          byWorker.set(key, Number(weight));
+      } catch {}
+    });
+    const rpc = built.workers.map((w, i) => (!has("workerGpusGb") && byWorker.has(w) ? byWorker.get(w) : built.tensorSplit.rpc[i]));
+    const enteredGpus = has("localGpusGb") ? parseNums(input.localGpusGb) : [];
+    const sameGpus = !has("localGpusGb") || JSON.stringify(enteredGpus) === JSON.stringify(prevGpus.map(Number));
+    const gpus = prev && Array.isArray(prevSplit.gpus) && sameGpus ? [...prevSplit.gpus] : built.tensorSplit.gpus;
+    built.tensorSplit = { rpc, gpus };
+    built.clusterJson.tensorSplit = built.tensorSplit;
+    built.splitNote = splitDescription(built.tensorSplit);
+  }
+  // Keep other supervisor settings that only exist in the saved file (timeouts, extra args, credentials).
+  // Only the normal built fields are returned to the browser.
+  if (prev) {
+    const saved = { ...prev, ...built.clusterJson };
+    for (const k of ["quiet", "helloTimeoutMs", "loadStallSec", "startTimeoutSec"]) {
+      if (Object.prototype.hasOwnProperty.call(prev, k)) saved[k] = built.clusterJson[k] = prev[k];
+    }
+    writeJson(clusterFile, saved);
+  } else writeJson(clusterFile, built.clusterJson);
   const nextLm = {
     ...prevLm,
     ...built.lmstudioPatch,
+    cluster: { ...prevCl, ...built.lmstudioPatch.cluster },
     ...(input.useClusterFront === false && prevLm.url ? { url: prevLm.url } : {}),
   };
   cfg.backends = { ...(cfg.backends || {}), lmstudio: nextLm };

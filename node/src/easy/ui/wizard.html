@@ -74,7 +74,7 @@
       <div style="margin-top:12px;padding:10px;border:1px solid #d5dbe3;border-radius:6px">
         <label style="margin-top:0"><input type="checkbox" id="gamingEnabled" disabled> <b>Gaming PC mode</b> (free VRAM when idle and pause while gaming)</label>
         <div class="row" style="margin-top:6px;align-items:center">
-          <div style="flex:1"><label style="margin-top:0">Unload models after idle (minutes, 0 = off)</label><input type="number" id="gamingIdleMin" min="0" max="1440" step="1" value="10" disabled></div>
+          <div style="flex:1"><label for="gamingIdleMin" style="margin-top:0">Unload models after idle (minutes, 0 = off)</label><input type="number" id="gamingIdleMin" min="0" max="1440" step="1" value="10" disabled></div>
           <div style="flex:1"><label style="margin-top:18px"><input type="checkbox" id="gamingPause" checked disabled> Pause selling automatically while gaming</label></div>
         </div>
       </div>
@@ -99,19 +99,19 @@
     <details id="clusterSec">
       <summary>Link another PC (multi-machine model split)</summary>
       <p class="small">Split a model that is too big for one PC across 2+ machines on your private LAN or Tailscale network (<code>10.x</code>, <code>172.16–31.x</code>, <code>192.168.x</code>, or Tailscale <code>100.64.x–100.127.x</code>). Public IPs and hostnames are refused, and worker IPs are never advertised in network offers.</p>
-      <label>Worker IP(s), comma-separated (LAN or Tailscale <code>100.x</code>, default port 50052)</label>
+      <label for="clWorkers">Worker IP(s), comma-separated (LAN or Tailscale <code>100.x</code>, default port 50052)</label>
       <input type="text" id="clWorkers" placeholder="192.168.1.50:50052 or 100.118.105.53:50052" autocomplete="off" spellcheck="false">
       <div class="row">
-        <div style="flex:1"><label>Local GPU VRAM (GB, e.g. 12, 12)</label><input type="text" id="clGpus" placeholder="12, 12" autocomplete="off"></div>
-        <div style="flex:1"><label>Front port (loopback)</label><input type="number" id="clPort" value="8082" min="1024" max="65535"></div>
+        <div style="flex:1"><label for="clGpus">Local GPU VRAM (GB, e.g. 12, 12)</label><input type="text" id="clGpus" placeholder="12, 12" autocomplete="off"></div>
+        <div style="flex:1"><label for="clPort">Front port (loopback)</label><input type="number" id="clPort" value="8082" min="1024" max="65535"></div>
       </div>
-      <label>Cluster label (shown in offers; never includes IPs)</label>
+      <label for="clLabel">Cluster label (shown in offers; never includes IPs)</label>
       <input type="text" id="clLabel" placeholder="My LAN cluster" autocomplete="off">
-      <label>Model GGUF path (on this front PC)</label>
+      <label for="clModel">Model GGUF path (on this front PC)</label>
       <input type="text" id="clModel" placeholder="G:/models/model.gguf" autocomplete="off">
-      <label>llama-server path (on this front PC)</label>
+      <label for="clBin">llama-server path (on this front PC)</label>
       <input type="text" id="clBin" placeholder="llama-server" autocomplete="off">
-      <label><input type="checkbox" id="clNoThink"> Switch thinking off by default (recommended for slow splits)</label>
+      <label for="clNoThink"><input type="checkbox" id="clNoThink"> Switch thinking off by default (recommended for slow splits)</label>
       <div class="row" style="margin-top:10px">
         <button class="sec" type="button" id="clSave">Save cluster config</button>
         <button class="sec" type="button" id="clOff">Disable cluster</button>
@@ -302,7 +302,7 @@ $("confirm").onclick = async () => {
   msg("msg", "Setting up...", "info"); $("confirm").disabled = true;
   try {
     const body = { buy: $("mBuy").checked, sell: $("mSell").checked, idleOnly: $("idleOnly").checked, autostart: $("auto").checked,
-      gaming: { enabled: $("gamingEnabled").checked, unloadAfterIdleMin: Number($("gamingIdleMin").value || 0), pauseWhileGaming: $("gamingPause").checked },
+      gaming: { enabled: $("gamingEnabled").checked, unloadAfterIdleMin: Number($("gamingIdleMin").value || 10), pauseWhileGaming: $("gamingPause").checked },
       caps: { dailySpendCapUsd: $("capDay").value, maxJobUsd: $("capJob").value, allowanceCapUsd: $("capAllow").value } };
     if (!D.payoutSet) body.address = $("payout").value;
     if ($("lmsUrl").value && $("lmsUrl").value !== (D.lmStudio.url || "")) body.lmStudioUrl = $("lmsUrl").value;
@@ -383,6 +383,7 @@ $("clSave").onclick = async () => {
       thinking: $("clNoThink").checked ? "off" : "auto",
     });
     $("lmsUrl").value = "http://127.0.0.1:" + (r.clusterJson?.port || 8082);
+    renderSummary();
     msg("clMsg", "Cluster config saved to " + r.clusterFile, "ok");
     $("clHelp").style.display = "";
     $("clHelp").innerHTML = "<b>Tensor split:</b> <code>" + esc(r.splitNote || "") + "</code><br><b>1. On your worker PC (Windows):</b> <code>" + esc(r.workerCommands?.windows || "") + "</code><br><b>1. On your worker PC (Linux/macOS):</b> <code>" + esc(r.workerCommands?.linux || "") + "</code><br><b>2. On this front PC:</b> <code>" + esc(r.supervisorCommand || "") + "</code>";
