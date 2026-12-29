@@ -300,7 +300,7 @@ class Ledger {
    * Sec-2 #2: set the PC owner's passphrase hash (and optionally the payout wallet) on an account. Before, the first
    * provider registration made with the API key set it, so whoever held the key (an agent included) could register a fake
    * provider with its own passphrase hash and lock the real owner out. Now:
-   *   - no owner yet: needs the one-time owner setup code returned when the account was created (or a new one from the hub
+   *   - no owner yet: needs the one-time owner setup code made by cod-worker register (or a new one from the hub
    *     operator); the code is used up;
    *   - an owner already: needs the current owner passphrase (changing the passphrase is an owner action).
    */
@@ -320,7 +320,7 @@ class Ledger {
       const given = Buffer.from(digest(String(setupCode || "")));
       const want = Buffer.from(String(k.owner_setup || ""));
       if (!k.owner_setup || !String(setupCode || "").startsWith(OWNER_SETUP_PREFIX) || given.length !== want.length || !crypto.timingSafeEqual(given, want))
-        return { ok: false, reason: "A valid owner setup code is required (returned once when the account was created; the hub operator can issue a new one)", status: 403 };
+        return { ok: false, reason: "A valid owner setup code is required (made on the PC by cod-worker register; the hub operator can issue a new one)", status: 403 };
     }
     if (newOwnerPassphrase != null) ownerSecretHash = OS.hash(newOwnerPassphrase); // after the setup code / passphrase check: scrypt is slow
     this.tx(() => {

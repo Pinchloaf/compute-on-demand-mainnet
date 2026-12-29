@@ -151,13 +151,17 @@ class Hub {
   }
 
   // --------------------------------------------------------------- accounts
-  createAccount({ label, ip = "?" } = {}) {
+  // Setup-code fix: the owner setup code is never handed to whoever creates the account over HTTP/MCP. cod-worker register
+  // makes the code on the PC and sends only its sha256 (ownerSetupHash); the hub keeps that digest for the later claim.
+  createAccount({ label, ip = "?", ownerSetupHash } = {}) {
+    if (ownerSetupHash != null && !/^[a-f0-9]{64}$/.test(String(ownerSetupHash))) throw err("owner_setup_hash must be a sha256 hex digest", 400);
     const day = now() - 86400000;
     const n = this.db.prepare("SELECT COUNT(*) AS n FROM signups WHERE ip=? AND ts>=?").get(ip, day).n;
     if (n >= this.pricing.limits.signupsPerIpPerDay) throw err("Too many accounts from this address today", 429);
     this.db.prepare("INSERT INTO signups VALUES(?,?)").run(now(), ip);
     const k = this.ledger.issueKey({ label: label || "agent", pricing: this.pricing });
-    return { accountId: k.id, apiKey: k.token, ownerSetupCode: k.ownerSetupCode, note: "Store this key; only a hash is kept. Spend credits or earn them by running the worker app. ownerSetupCode is for the human PC owner only (cod-worker register uses it once to set the owner passphrase and payout wallet); never give it to an agent." };
+    if (ownerSetupHash != null) this.db.prepare("UPDATE api_keys SET owner_setup=? WHERE id=?").run(String(ownerSetupHash), k.id);
+    return { accountId: k.id, apiKey: k.token, ownerSetupCode: k.ownerSetupCode, note: "Store this key; only a hash is kept. Spend credits or earn them by running the worker app." };
   }
   requireKey(headers) {
     const token = B.bearer(headers);

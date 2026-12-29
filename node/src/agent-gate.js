@@ -264,13 +264,46 @@ export class AgentGate {
     }
     return true;
   }
+  /**
+   * Easy install: check the passphrase against the hash kept under COD_EASY_HOME, with the lockout record stored next to
+   * that hash (seller consent.json via the shared verifier, or the seller wallet-policy.json guard).
+   */
+  verifyEasyPass(pass) {
+    const data = this.env.COD_EASY_HOME;
+    const sellerConsent = path.join(data, "seller", "worker", "consent.json");
+    const policyFile = path.join(data, "seller", "wallet", "wallet-policy.json");
+    const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
+    const c = readJson(sellerConsent);
+    const pw = readJson(policyFile);
+    if (c && c.ownerSecretHash && !(pw && pw.ownerSecretHash)) {
+      const senv = { ...this.env, COD_WORKER_HOME: path.join(data, "seller", "worker") };
+      return C.checkOwnerSecret(senv, pass, c.ownerSecretHash);
+    }
+    const p = readJson(policyFile);
+    if (!p || !p.ownerSecretHash) return false;
+    const res = C.OS.check(pass, p.ownerSecretHash, p.ownerGuard ?? null);
+    if (res.guard) {
+      try {
+        fs.writeFileSync(policyFile, JSON.stringify({ ...p, ownerGuard: res.guard }, null, 2), { mode: 0o600 });
+      } catch {
+        throw Object.assign(new Error("Owner actions are refused: the passphrase lockout record could not be saved"), { code: "owner_guard_unwritable" });
+      }
+    }
+    if (res.locked) throw Object.assign(new Error(`Owner actions are locked for ${res.locked} min after 5 wrong passphrases`), { code: "owner_locked" });
+    return res.ok;
+  }
   /** Throws owner_approval_required for a wrong passphrase (lockout counted by the existing verifier). */
   verifyPass(pass, what) {
     if (this.walletHasPass()) return this.rt.wallet.requireOwner(pass, what);
     const h = this.consentHash();
     if (h) {
       if (!C.checkOwnerSecret(this.env, pass, h)) throw Object.assign(new Error(what + " needs the owner passphrase"), { code: "owner_approval_required" });
+      return;
     }
+    if (this.easyOwnerHash() && this.verifyEasyPass(pass)) return;
+    if (this.easyOwnerHash()) throw Object.assign(new Error(what + " needs the owner passphrase"), { code: "owner_approval_required" });
+    // No passphrase hash could be checked (or none is set): never approve.
+    throw Object.assign(new Error(what + " needs the owner passphrase"), { code: "owner_approval_required" });
   }
   // ---- spend accounting (A-01)
   hourSpent() {

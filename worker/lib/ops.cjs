@@ -128,9 +128,15 @@ async function register(env, { hubUrl, apiKey, createAccount, wallet, name, owne
   if (name) config.name = name;
   let key = apiKey || (base === current ? saved.apiKey : null);
   let created = null;
+  let localSetup = null;
   if (!key && createAccount) {
-    created = await hub(env, "POST", "/api/v1/accounts", { base, key: null, body: { label: `worker ${config.name}` } });
+    // Setup-code fix: the hub no longer returns the owner setup code. This PC makes it, keeps it in credentials.json (0600)
+    // and sends only its sha256, so the owner's later cod-worker owner-setup can still claim the account.
+    localSetup = "cod_os_" + require("node:crypto").randomBytes(32).toString("hex");
+    const owner_setup_hash = require("node:crypto").createHash("sha256").update(localSetup).digest("hex");
+    created = await hub(env, "POST", "/api/v1/accounts", { base, key: null, body: { label: `worker ${config.name}`, owner_setup_hash } });
     key = created.apiKey;
+    if (created.ownerSetupCode) localSetup = null; // an older hub ignores the hash and returns its own code
   }
   if (!key) throw Error("An account API key is required (--api-key cod_ak_..., or --create-account)");
   const d = await detect(env);
@@ -143,14 +149,14 @@ async function register(env, { hubUrl, apiKey, createAccount, wallet, name, owne
     body: { name: config.name, wallet: wallet || consent.wallet || undefined, consent: publicConsent(consent), capabilities: caps, policy },
   });
   C.write("config.json", config, env);
-  const setup = (created && created.ownerSetupCode) || ownerSetupCode || (key === saved.apiKey && base === current ? saved.ownerSetupCode : null) || null;
+  const setup = (created && created.ownerSetupCode) || localSetup || ownerSetupCode || (key === saved.apiKey && base === current ? saved.ownerSetupCode : null) || null;
   C.write("credentials.json", { apiKey: key, accountId: res.accountId, providerId: res.providerId, providerToken: res.providerToken, hubUrl: base, registeredAt: new Date().toISOString(), ...(setup ? { ownerSetupCode: setup } : {}) }, env, { secret: true });
   // Sec-2 #2/#3 + audit t346 #2: the owner is set on the hub account with the one-time setup code and the owner passphrase. An
   // agent registering without the passphrase leaves the code saved; the owner's next passphrase action finishes the setup.
   const owner = await finishOwnerSetup(env, passOk ? ownerPassphrase : null, { wallet });
   return {
     providerId: res.providerId, accountId: res.accountId, apiKey: created ? key : "(existing key)", reputation: res.reputation, willAccept: policy.allowedJobTypes, hardware: d.hardware,
-    ownerSetup: owner.claimed ? `owner passphrase set on the hub account${owner.payoutWallet ? `, payouts pinned to ${owner.payoutWallet}` : " (no payout wallet yet: pass --wallet, or set one later with the owner passphrase)"}` : owner.error ? `owner setup failed: ${owner.error}` : setup ? "waiting for the PC owner: raising caps, withdrawals and hosting stay blocked until the PC owner runs cod-worker owner-setup (owner passphrase)" : "this account has no owner on the hub yet: raising caps, withdrawals and hosting stay blocked until the PC owner runs cod-worker register --owner-setup-code cod_os_... with the owner passphrase (code from account creation, or from the hub operator)",
+    ownerSetup: owner.claimed ? `owner passphrase set on the hub account${owner.payoutWallet ? `, payouts pinned to ${owner.payoutWallet}` : " (no payout wallet yet: pass --wallet, or set one later with the owner passphrase)"}` : owner.error ? `owner setup failed: ${owner.error}` : setup ? "waiting for the PC owner: raising caps, withdrawals and hosting stay blocked until the PC owner runs cod-worker owner-setup (owner passphrase)" : "this account has no owner on the hub yet: raising caps, withdrawals and hosting stay blocked until the PC owner runs cod-worker register --owner-setup-code cod_os_... with the owner passphrase (a code the hub operator issued to the PC owner)",
     note: created ? "New account created. Save the apiKey: it pays for jobs and holds your earnings." : undefined,
   };
 }

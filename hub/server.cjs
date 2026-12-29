@@ -157,7 +157,9 @@ function createServer({ hub, env = process.env } = {}) {
       }
       if (p === "/api/v1/accounts" && req.method === "POST") {
         const b = await readJson(req, 10000);
-        return send(201, hub.createAccount({ label: b.label, ip }));
+        // Setup-code fix: never return the owner setup code to a plain create-account caller (an agent could claim owner).
+        const { ownerSetupCode, ...acct } = hub.createAccount({ label: b.label, ip, ownerSetupHash: b.owner_setup_hash });
+        return send(201, acct);
       }
       if (p === "/api/v1/account" && req.method === "GET") return send(200, hub.balance(hub.requireKey(req.headers)));
       if (p === "/api/v1/account/caps" && req.method === "POST") return send(200, hub.setCaps(hub.requireKey(req.headers), await readJson(req, 10000)));
