@@ -78,6 +78,24 @@
           <div style="flex:1"><label style="margin-top:18px"><input type="checkbox" id="gamingPause" checked disabled> Pause selling automatically while gaming</label></div>
         </div>
       </div>
+      <div style="margin-top:12px;padding:10px;border:1px solid #d5dbe3;border-radius:6px">
+        <label style="margin-top:0"><input type="checkbox" id="miningEnabled" disabled> <b>Mining Mode</b> (pause the miner automatically for Compute on Demand jobs, then resume it)</label>
+        <p class="small">The miner is paused when a job starts and resumed after the job, including when the job fails. Mining often pays more per hour, so this is extra income with no babysitting.</p>
+        <label for="miningPreset">Miner</label>
+        <select id="miningPreset" disabled>
+          <option value="custom">Custom stop / start commands</option>
+          <option value="trex">T-Rex (local HTTP pause / resume)</option>
+          <option value="bzminer">BzMiner (local HTTP stop / start, frees GPU memory)</option>
+        </select>
+        <label for="miningPauseCmd">Pause / stop command</label>
+        <input type="text" id="miningPauseCmd" placeholder='GET http://127.0.0.1:4067/control?pause=true' autocomplete="off" spellcheck="false" disabled>
+        <label for="miningResumeCmd">Resume / start command</label>
+        <input type="text" id="miningResumeCmd" placeholder='GET http://127.0.0.1:4067/control?pause=false' autocomplete="off" spellcheck="false" disabled>
+        <div class="row">
+          <div style="flex:1"><label for="miningDelay">Keep the model loaded between jobs (seconds)</label><input type="number" id="miningDelay" min="0" max="600" step="1" value="20" disabled></div>
+          <div style="flex:1"><label for="miningMaxLoad">Wait for GPU memory (seconds)</label><input type="number" id="miningMaxLoad" min="1" max="600" step="1" value="60" disabled></div>
+        </div>
+      </div>
       <p class="small" style="margin-top:14px" id="capsLabel">Spending limits for your chat (test USDC):</p>
       <div class="row">
         <div style="flex:1"><label for="capDay">Per day</label><input type="number" id="capDay" step="0.01" min="0" disabled></div>
@@ -168,7 +186,7 @@ const msg = (id, text, kind = "err") => { const m = $(id); m.className = "msg " 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
 let D = null, S = null, loadReady = false;
 const isMainnet = () => !!(S && S.network && S.network.mainnet);
-const FORM_IDS = ["payout", "lmsUrl", "lmsKey", "mBuy", "mSell", "idleOnly", "gamingEnabled", "gamingIdleMin", "gamingPause", "capDay", "capJob", "capAllow", "auto", "pass", "pass2", "existPass", "confirm"];
+const FORM_IDS = ["payout", "lmsUrl", "lmsKey", "mBuy", "mSell", "idleOnly", "gamingEnabled", "gamingIdleMin", "gamingPause", "miningEnabled", "miningPreset", "miningPauseCmd", "miningResumeCmd", "miningDelay", "miningMaxLoad", "capDay", "capJob", "capAllow", "auto", "pass", "pass2", "existPass", "confirm"];
 function setFormEnabled(on) {
   loadReady = !!on;
   for (const id of FORM_IDS) if ($(id)) $(id).disabled = !on;
@@ -265,6 +283,14 @@ async function load() {
     $("gamingIdleMin").value = D.gaming.unloadAfterIdleMin ?? 10;
     $("gamingPause").checked = D.gaming.pauseWhileGaming !== false;
   }
+  if (D.mining) {
+    $("miningEnabled").checked = !!D.mining.enabled;
+    $("miningPreset").value = D.mining.preset || "custom";
+    $("miningPauseCmd").value = Array.isArray(D.mining.pauseCmd) ? D.mining.pauseCmd.join(" ") : (D.mining.pauseCmd || "");
+    $("miningResumeCmd").value = Array.isArray(D.mining.resumeCmd) ? D.mining.resumeCmd.join(" ") : (D.mining.resumeCmd || "");
+    $("miningDelay").value = D.mining.resumeDelaySec ?? 20;
+    $("miningMaxLoad").value = D.mining.maxLoadSec ?? 60;
+  }
   $("autoL").style.display = D.autostartSupported ? "" : "none";
   $("auto").checked = D.autostart !== false;
   $("payout").value = ""; // never prefilled
@@ -303,6 +329,7 @@ $("confirm").onclick = async () => {
   try {
     const body = { buy: $("mBuy").checked, sell: $("mSell").checked, idleOnly: $("idleOnly").checked, autostart: $("auto").checked,
       gaming: { enabled: $("gamingEnabled").checked, unloadAfterIdleMin: Number($("gamingIdleMin").value || 10), pauseWhileGaming: $("gamingPause").checked },
+      mining: { enabled: $("miningEnabled").checked, preset: $("miningPreset").value, pauseCmd: $("miningPauseCmd").value, resumeCmd: $("miningResumeCmd").value, resumeDelaySec: Number($("miningDelay").value || 20), maxLoadSec: Number($("miningMaxLoad").value || 60) },
       caps: { dailySpendCapUsd: $("capDay").value, maxJobUsd: $("capJob").value, allowanceCapUsd: $("capAllow").value } };
     if (!D.payoutSet) body.address = $("payout").value;
     if ($("lmsUrl").value && $("lmsUrl").value !== (D.lmStudio.url || "")) body.lmStudioUrl = $("lmsUrl").value;

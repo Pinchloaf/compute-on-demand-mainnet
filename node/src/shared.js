@@ -14,6 +14,7 @@ export const OPS = require(path.join(ROOT, "worker/lib/ops.cjs"));
 export const PRIV = require(path.join(ROOT, "worker/lib/privacy.cjs"));
 export const { AdmissionGate } = require(path.join(ROOT, "worker/lib/admission.cjs"));
 export const GM = require(path.join(ROOT, "worker/lib/gaming-mode.cjs"));
+export const MM = require(path.join(ROOT, "worker/lib/mining-mode.cjs"));
 export const VU = require(path.join(ROOT, "worker/lib/vram-unload.cjs"));
 export const GACT = require(path.join(ROOT, "worker/lib/gpu-activity.cjs"));
 export const S = require(path.join(ROOT, "hub/lib/safety.cjs"));

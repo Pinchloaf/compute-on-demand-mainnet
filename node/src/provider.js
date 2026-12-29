@@ -13,7 +13,7 @@ import { peerIdFromMultihash, peerIdFromString } from "@libp2p/peer-id";
 import * as Digest from "multiformats/hashes/digest";
 import { TOPICS, PROTO, capabilityKeys, sanitizeDialAddrs } from "./p2p.js";
 import { contracts, usd, units, specHash, JOB_STATUS, chainNow, capsMaskFrom, capBitForTool, logs } from "./chain.js";
-import { C, HW, BK, JOBS, H, S, ABUSE, PRIV, GM, loadPricing, hostRate, normalizeHostSpec, AdmissionGate } from "./shared.js";
+import { C, HW, BK, JOBS, H, S, ABUSE, PRIV, GM, MM, VU, loadPricing, hostRate, normalizeHostSpec, AdmissionGate } from "./shared.js";
 import { signOffer, verifyOfferSig, canonicalVoucherSig } from "./sig.js";
 import { MarketBook, reference, ceil6, chainFillVerifier, priceRef, publicArgs, stableKey } from "./market.js";
 import { judge, cappedTokens } from "./verify.js";
@@ -178,6 +178,11 @@ export class ProviderNode {
       getLmsProbe: () => (this.capsNow && this.capsNow.backends && this.capsNow.backends.lmstudio) || null,
       log: (m) => this.log(`[${this.name}] ${m}`),
     });
+    this.mining = new MM.MiningMode({
+      env: workerEnv,
+      log: (m) => this.log(`[${this.name}] ${m}`),
+      unloadFn: () => this.unloadMiningModels(),
+    });
     this.timers = [];
   }
   policy() {
@@ -263,11 +268,13 @@ export class ProviderNode {
     this.startDhtReannounce();
     for (const t of this.timers) t.unref?.();
     if (this.gaming) this.gaming.start();
+    if (this.mining) await this.mining.start();
     return { wallet: this.address, peerId: this.p2p.peerId, capabilities: this.capKeys };
   }
   async stop() {
     this.stopDhtReannounce();
     if (this.gaming) this.gaming.stop();
+    if (this.mining) await this.mining.stop();
     for (const t of this.timers) clearInterval(t);
     for (const id of [...this.sessions.keys()]) await this.endSession(id, "worker shutting down").catch(() => {});
     await this.hosting.close();
@@ -734,6 +741,14 @@ export class ProviderNode {
     const pub = msg.tool === "host" ? ref.args : ref.pub;
     // R6-2: accepts were never removed and a bid's expiresAt is the bidder's choice: free wallets at 5 bids/s grew this map
     // forever. The window is capped at 1 h (+15 min to fund) and expired accepts are dropped once the map is large.
+    if (this.mining && this.mining.settings().enabled && msg.tool !== "host") {
+      const runHint = this.miningRunHint(msg.tool, ref && ref.pub);
+      if (!this.mining.fitsDeadline({ deadlineSec: Number(msg.deadlineSec) || 600, runSec: runHint })) {
+        this.stats.declinedMiningDeadline = (this.stats.declinedMiningDeadline || 0) + 1;
+        this.log(`[${this.name}] bid ${msg.bidId} not accepted: mining mode load + run estimate does not fit the job deadline`);
+        return dbg("mining deadline");
+      }
+    }
     this.accepted.set(msg.bidId, { peerId: msg.peerId, priceUsd, priceKey: msg.tool === "host" ? ref.specHash : stableKey(pub), buyer: msg.wallet.toLowerCase(), tool: msg.tool, until: Math.min(Number(msg.expiresAt), Date.now() + 3600e3) + 15 * 60e3 });
     this.pruneAccepted();
     this.stats.accepted += 1;
@@ -862,6 +877,22 @@ export class ProviderNode {
     return { bps: 200, ...(to ? { to } : {}), note: `2% tip is deducted in-contract from the provider payout and sent to ${to || "the tip recipient set in the escrow contract"}` };
   }
   // ------------------------------------------------------------ jobs
+  miningRunHint(tool, args) {
+    if (tool !== "llm_chat") return 60;
+    const model = args && args.model;
+    const tps = Number((model && (this.decodePerf[model] || this.perf[model])) || 0);
+    const tokens = Number(args && args.max_tokens) > 0 ? Number(args.max_tokens) : 256;
+    if (tps > 0) return Math.min(600, Math.max(5, tokens / tps));
+    return 60;
+  }
+  async unloadMiningModels() {
+    const lms = this.capsNow && this.capsNow.backends && this.capsNow.backends.lmstudio;
+    const config = (this.capsNow && this.capsNow.config) || {};
+    if (!lms || !Array.isArray(lms.models) || !lms.models.length) return;
+    const models = lms.models.map((id) => ({ publicId: id, backendId: BK.backendModelId ? BK.backendModelId(lms, id) : id }));
+    await VU.unloadModels({ models, config, lmsProbe: lms, gamingCfg: config.gaming || {}, env: this.workerEnv });
+  }
+
   quoteFor(tool, args) {
     const pol = this.policy();
     if (!pol.allowedJobTypes.includes(tool) || !this.capsNow.runnable.includes(tool)) throw Object.assign(new Error(`${tool} is not offered by this worker`), { code: "not_offered" });
@@ -1039,6 +1070,11 @@ export class ProviderNode {
     const agreed = this.acceptedPrice(req.bidId, stableKey(publicArgs(q.tool, q.args)), j.buyer) ?? q.priceUsd; // market fill price, else my ask
     if (j.amount < units(agreed)) throw new Error(`escrow amount below the agreed price ($${usd(j.amount)} < $${agreed})`);
     const parkedReloadSec = q.tool === "llm_chat" && this.gaming && this.gaming.isParked(q.args && q.args.model) ? this.gaming.reloadBudgetSec() : 0;
+    if (this.mining && this.mining.settings().enabled && !this.mining.fitsDeadline({ deadlineAt: Number(j.deadline), runSec: this.miningRunHint(q.tool, q.args) })) {
+      const e = new Error("deadline too close for mining mode to pause the miner, load the model and run the job");
+      this.refundUnrun(id, e);
+      throw e;
+    }
     if (Number(j.deadline) < (await chainNow(this.chain)) + 30 + parkedReloadSec) {
       // Phase2 L-25: refused before admission, so hand the escrow back now (L-6 path, capped per hour) instead of leaving it
       // Funded until the deadline for the buyer to notice.
@@ -1067,9 +1103,23 @@ export class ProviderNode {
     this.inflight.add(id);
     { this.serving ||= new Map(); const bc = (this.bidCtx && this.bidCtx.get(String(req.bidId || ""))) || { hop: 1, root: null }; this.serving.set(id, { jobId: id, hop: bc.hop, root: bc.root || jobRoot(id), priceUsd: Number(usd(j.amount)), deadline: Number(j.deadline) }); }
     if (ctx.kid) this.jobKeys.consume(ctx.kid); // single use: the private half is gone before the job runs
+    let miningHeld = false;
     try {
-      return await this.execJob(id, req, q, { ...ctx, deadline: Number(j.deadline), streamIo });
+      if (this.mining && this.mining.settings().enabled) {
+        const began = await this.mining.beginJob();
+        if (!began.ok) {
+          const e = new Error(began.error || "mining mode could not pause the miner");
+          this.refundUnrun(id, e);
+          throw e;
+        }
+        miningHeld = !began.skipped;
+      }
+      const tRun = Date.now();
+      const out = await this.execJob(id, req, q, { ...ctx, deadline: Number(j.deadline), streamIo });
+      if (miningHeld) await this.mining.endJob({ ok: true, runSec: (Date.now() - tRun) / 1000 });
+      return out;
     } catch (e) {
+      if (miningHeld) await this.mining.endJob({ ok: false }).catch(() => {});
       if (!this.results.has(id) && !this.jobs.has(id) && !/^content policy/.test(String(e.message))) this.refundUnrun(id, e);
       throw e;
     } finally {

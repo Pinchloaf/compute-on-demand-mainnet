@@ -81,6 +81,9 @@ function render(s) {
   table("bids", ["bid", "job type", "max price", "list price", "trusted only", "expires in"], s.market.openBids.map((b) => [short(b.bidId, 4), b.tool, usd(b.maxPriceUsd), usd(b.refUsd), b.trustedOnly ? "yes" : "no", b.expiresInSec + "s"]), { volatile: [5] });
   table("peers", ["peer id", "name", "wallet", "on-chain", "trusted", "reputation", "quality", "capabilities", "models", "link"], s.peers.list.map((p) => [short(p.peerId), p.name || "–", short(p.wallet, 5), yn(p.registered), yn(p.trusted), p.reputation != null ? p.reputation + "%" : "–", p.quality ? (p.quality.ratings ? `${p.quality.stars.toFixed(2)}★ (${p.quality.ratings} ratings, ${p.quality.raters} buyers)` : "unrated") : "–", p.capabilities.map((x) => x.replace("/cod/", "")).join(" ") || "–", (p.models || []).join(", ") || "–", p.relayed ? "relayed" : p.direction || "–"]));
   const n = s.node;
+  const mining = s.mining || { state: "off", jobsDoneToday: 0 };
+  const miningLabel = mining.state === "paused_for_job" ? "paused for a job" : mining.state === "resuming" ? "resuming" : mining.state === "mining" ? "mining" : "off";
+  dl("mining", [["state", miningLabel], ["jobs done today", mining.jobsDoneToday ?? 0]]);
   dl("node", [["peer id", n.peerId], ["uptime", dur(n.uptimeSec)], ["process", `CPU ${n.cpuPct}% · RAM ${n.rssMb} MiB (heap ${n.heapMb} MiB)`], ["system", `load ${n.systemLoad.join(" / ")} · free ${n.systemFreeMemMb} / ${n.systemTotalMemMb} MiB`], ["platform", n.platform], ["share these addresses", n.addrs.join("\n")]]);
 }
 let pollSeq = 0, appliedSeq = 0;

@@ -99,7 +99,7 @@ test("X-5 (a): llm_chat forwards only chat fields (plus validated v1.1 tools / t
 
 test("X-5 (a): no eval / new Function / vm in node or worker code; child processes only in the reviewed modules", () => {
   const roots = [new URL("../src/", import.meta.url), new URL("../../worker/lib/", import.meta.url)];
-  const ok = new Set(["acl.js", "wallet.js", "hardware.cjs", "hosting.cjs", "ops.cjs", "privacy.cjs", "config.cjs", "gpu.cjs", "gpu-activity.cjs", "vram-unload.cjs"]); // gaming mode: gpu-activity.cjs runs nvidia-smi / tasklist / ps / a constant PowerShell probe; vram-unload.cjs runs lms with a validated model id and owner custom commands; both use execFile argv, never shell: true // gpu.cjs (fix-ops-w1): nvidia-smi / rocm-smi / nvidia-ctk version probes, fixed argv via execFile, no shell; config.cjs: icacls owner-only ACL on the worker folder (sec-2 #7), fixed argv via execFileSync
+  const ok = new Set(["acl.js", "wallet.js", "hardware.cjs", "hosting.cjs", "ops.cjs", "privacy.cjs", "config.cjs", "gpu.cjs", "gpu-activity.cjs", "vram-unload.cjs", "mining-mode.cjs"]); // gaming mode: gpu-activity.cjs runs nvidia-smi / tasklist / ps / a constant PowerShell probe; vram-unload.cjs runs lms with a validated model id and owner custom commands; mining-mode.cjs runs owner pause/resume argv or a local HTTP request, never a shell; both use execFile argv, never shell: true // gpu.cjs (fix-ops-w1): nvidia-smi / rocm-smi / nvidia-ctk version probes, fixed argv via execFile, no shell; config.cjs: icacls owner-only ACL on the worker folder (sec-2 #7), fixed argv via execFileSync
   for (const r of roots) for (const f of fs.readdirSync(r)) {
     if (!/\.(c?js|mjs)$/.test(f)) continue;
     const src = fs.readFileSync(new URL(f, r), "utf8");

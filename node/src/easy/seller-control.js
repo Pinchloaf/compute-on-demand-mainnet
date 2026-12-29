@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { C, OPS, GM } from "../shared.js";
+import { C, OPS, GM, MM } from "../shared.js";
 import { saveAsk } from "../provider.js";
 import { readJson, writeJson, settings } from "./paths.js";
 import { updateStatus } from "./updates.js";
@@ -85,6 +85,7 @@ export function status(L) {
       reason: gamingPaused ? gState.reason : null,
       parkedModels: gState && Array.isArray(gState.parkedModels) ? gState.parkedModels.map((m) => m.publicId || m) : [],
     },
+    mining: (() => { const m = miningStatus(L); const { pauseCmd, resumeCmd, ...rest } = m; return rest; })(),
     updates: updateStatus(L),
     note: !consent ? "Selling is not set up on this PC. The owner runs the Compute on Demand setup app (Start menu) first." : state === "not_running" ? "The seller is not running. Use seller_start, or sign out and in again (it starts at login)." : undefined,
   };
@@ -219,4 +220,58 @@ export function setGaming(L, patchObj = {}) {
 export function writeStatus(L, patch) {
   const cur = readJson(L.sellerStatus, {}) || {};
   return writeJson(L.sellerStatus, { ...cur, ...patch, updatedAt: new Date().toISOString() }, { mode: 0o644 });
+}
+
+
+function commandList(v) {
+  if (Array.isArray(v)) return v.map((x) => String(x));
+  if (typeof v === "string" && v.trim()) return v;
+  return [];
+}
+
+/** Read Mining Mode config + live state. Commands are returned as stored; callers must not log them. */
+export function miningStatus(L) {
+  const env = workerEnv(L);
+  const cfg = MM.miningSettings(env);
+  const st = MM.readMiningState(env) || MM.readMiningState({ ...env, COD_WORKER_HOME: undefined });
+  return {
+    enabled: !!cfg.enabled,
+    preset: cfg.preset || "",
+    pauseCmd: commandList(cfg.pauseCmd),
+    resumeCmd: commandList(cfg.resumeCmd),
+    resumeDelaySec: cfg.resumeDelaySec,
+    maxLoadSec: cfg.maxLoadSec,
+    watchdogMin: cfg.watchdogMin,
+    presets: Object.fromEntries(Object.entries(MM.PRESETS).map(([k, v]) => [k, { label: v.label, note: v.note }])),
+    state: st && st.enabled ? st.state : (cfg.enabled ? "mining" : "off"),
+    jobsDoneToday: st && st.day === new Date().toISOString().slice(0, 10) ? st.jobsDoneToday : 0,
+  };
+}
+
+export function setMining(L, patchObj = {}) {
+  const env = workerEnv(L);
+  const cur = C.loadConfig(env);
+  const prev = cur.mining || {};
+  const next = { ...prev };
+  if (patchObj.enabled != null) next.enabled = !!patchObj.enabled;
+  if (patchObj.preset != null) {
+    const name = String(patchObj.preset || "").toLowerCase();
+    if (name && !MM.PRESETS[name] && name !== "custom") throw Object.assign(new Error("unknown mining preset"), { code: "bad_mining" });
+    next.preset = name === "custom" ? "" : name;
+    if (MM.PRESETS[next.preset] && !commandList(patchObj.pauseCmd ?? next.pauseCmd).length && !commandList(patchObj.resumeCmd ?? next.resumeCmd).length) {
+      next.pauseCmd = MM.PRESETS[next.preset].pauseCmd;
+      next.resumeCmd = MM.PRESETS[next.preset].resumeCmd;
+    }
+  }
+  if (patchObj.pauseCmd != null) next.pauseCmd = commandList(patchObj.pauseCmd);
+  if (patchObj.resumeCmd != null) next.resumeCmd = commandList(patchObj.resumeCmd);
+  if (patchObj.resumeDelaySec != null && Number.isFinite(Number(patchObj.resumeDelaySec))) next.resumeDelaySec = Math.max(0, Math.min(600, Number(patchObj.resumeDelaySec)));
+  if (patchObj.maxLoadSec != null && Number.isFinite(Number(patchObj.maxLoadSec))) next.maxLoadSec = Math.max(1, Math.min(600, Number(patchObj.maxLoadSec)));
+  if (patchObj.watchdogMin != null && Number.isFinite(Number(patchObj.watchdogMin))) next.watchdogMin = Math.max(1, Math.min(180, Number(patchObj.watchdogMin)));
+  if (next.enabled) {
+    const check = MM.miningSettings(env, { mining: next });
+    if (!MM.asArgv(check.pauseCmd).length || !MM.asArgv(check.resumeCmd).length) throw Object.assign(new Error("Mining Mode needs a pause command and a resume command"), { code: "bad_mining" });
+  }
+  C.write("config.json", { ...cur, mining: next }, env, { secret: true });
+  return miningStatus(L);
 }

@@ -18,6 +18,7 @@ import { loadPricing } from "./shared.js";
 import { QualityBook } from "./quality.js";
 import { createRequire } from "node:module";
 import { relayHealthSnapshot } from "./relay-health.js";
+const MINING = createRequire(import.meta.url)("../../worker/lib/mining-mode.cjs");
 
 const RH = createRequire(import.meta.url)("../../hub/lib/relay-health.cjs");
 const STATIC = path.join(path.dirname(fileURLToPath(import.meta.url)), "dashboard");
@@ -286,6 +287,7 @@ export class StarterNode {
       // Public dashboard: no tip figures (the page is meant to be shareable); tip accounting stays on-chain / internal.
       chain: Object.fromEntries(Object.entries(this.chainStatus).filter(([k]) => !/^tip/i.test(k))),
       relayer: this.relayer ? { enabled: true, ...this.relayer.stats } : { enabled: false },
+      mining: (() => { const m = MINING.readMiningState(process.env); return m && m.enabled ? { state: m.state, jobsDoneToday: m.jobsDoneToday, loadEstimateSec: m.loadEstimateSec } : { state: "off", jobsDoneToday: 0 }; })(),
       generatedAt: new Date(now).toISOString(),
     };
   }

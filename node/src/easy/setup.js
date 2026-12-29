@@ -388,6 +388,7 @@ export async function setupDefaults(L, { probeFn, ports } = {}) {
     buyerCapMax: BUYER_CAP_MAX,
     sellerLimits: { allowedJobTypes: lim.allowedJobTypes, maxConcurrentJobs: lim.maxConcurrentJobs, maxJobsPerDay: lim.maxJobsPerDay, minAskRatio: lim.minAskRatio },
     gaming: SC.gamingStatus(L),
+    mining: SC.miningStatus(L),
     autostartSupported: process.platform === "win32",
     autostart: s.autostart ?? true,
   };
@@ -457,6 +458,7 @@ export async function confirmSetup(L, b = {}, deps = {}) {
     w.buyer.mutatePolicy((p) => ({ ...p, caps: { ...p.caps, ...buyerCaps(b.caps) } }));
   }
   if (b.gaming && typeof b.gaming === "object") SC.setGaming(L, b.gaming);
+  if (b.mining && typeof b.mining === "object") SC.setMining(L, b.mining);
   // a passphrase typed under Advanced on a re-run, while none exists yet, becomes the owner passphrase
   if (pass && !ownerHashOf(L) && (w.buyer.exists() || w.seller.exists())) installOwnerPassphrase(L, pass, b.passphrase2);
   // hookup

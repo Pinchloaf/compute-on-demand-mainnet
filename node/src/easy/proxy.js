@@ -158,7 +158,10 @@ export function estimateRequestTokens(messages = [], tools = null) {
 
 /** Generate OpenClaw openclaw.json snippet and onboard CLI command for this proxy. */
 export function openclawConfigSnippet({ port = DEFAULT_PORT, host = DEFAULT_HOST, model = "cod/auto-tools", contextWindow = 32768 } = {}) {
-  const baseUrl = `http://${host}:${port}/v1`;
+  const rawHost = String(host || DEFAULT_HOST);
+  // URL authority needs brackets around a raw IPv6 literal. The bind host stays unchanged.
+  const urlHost = rawHost.includes(":") && !rawHost.startsWith("[") ? `[${rawHost}]` : rawHost;
+  const baseUrl = `http://${urlHost}:${port}/v1`;
   const config = {
     models: {
       mode: "merge",
@@ -515,6 +518,7 @@ export function createOpenAiProxy({
       const llms = (p.models && p.models.llm) || [];
       const isV11 = p.llmProto === "1.1";
       const isStream = p.llmStream === true;
+      const seenHere = new Map();
       for (const m of llms) {
         if (!m || !m.id) continue;
         if (allowedModelSet && !allowedModelSet.has(m.id)) continue;
@@ -542,9 +546,25 @@ export function createOpenAiProxy({
           };
           byModel.set(m.id, agg);
         }
+        const knownFamily = (v) => typeof v === "string" && v && v !== "unknown";
+        if (!knownFamily(agg.cod.family) && knownFamily(m.family)) agg.cod.family = m.family;
+        if (agg.cod.paramsB == null && m.paramsB != null) agg.cod.paramsB = m.paramsB;
+        if (!agg.cod.quant && m.quant) agg.cod.quant = m.quant;
+        if (m.supportsTools === true) agg.cod.supportsTools = true;
+        else if (m.supportsTools === false && agg.cod.supportsTools !== true) agg.cod.supportsTools = false;
+        const prevSeen = seenHere.get(m.id);
+        if (prevSeen) {
+          if (isV11 && m.supportsTools !== false && !prevSeen.tool) {
+            agg.cod.toolProviders += 1;
+            prevSeen.tool = true;
+          }
+          continue;
+        }
+        const tool = isV11 && m.supportsTools !== false;
+        seenHere.set(m.id, { tool });
         agg.cod.providers += 1;
         if (isV11) agg.cod.v11Providers += 1;
-        if (isV11 && m.supportsTools !== false) agg.cod.toolProviders += 1;
+        if (tool) agg.cod.toolProviders += 1;
         if (isStream) agg.cod.streamProviders += 1;
         if (m.contextLength && (!agg.cod.contextLength || m.contextLength > agg.cod.contextLength)) agg.cod.contextLength = m.contextLength;
         if (m.tokensPerSec && (!agg.cod.tokensPerSec || m.tokensPerSec > agg.cod.tokensPerSec)) agg.cod.tokensPerSec = m.tokensPerSec;

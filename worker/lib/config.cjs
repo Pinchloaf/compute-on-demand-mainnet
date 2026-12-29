@@ -128,6 +128,15 @@ function defaultConfig() {
       unloadCommand: "",
       reloadCommand: "",
     },
+    mining: {
+      enabled: false,
+      preset: "",
+      pauseCmd: [],
+      resumeCmd: [],
+      resumeDelaySec: 20,
+      maxLoadSec: 60,
+      watchdogMin: 15,
+    },
   };
 }
 // Audit t346 #2: the hub gets the account key, the provider token and (for owner actions) the owner passphrase. It must be
@@ -159,7 +168,7 @@ function loadConfig(env) {
   const c = read("config.json", null, env);
   if (!c) return defaultConfig();
   const d = defaultConfig();
-  return { ...d, ...c, backends: { comfyui: { ...d.backends.comfyui, ...(c.backends || {}).comfyui }, lmstudio: { ...d.backends.lmstudio, ...(c.backends || {}).lmstudio }, whisper: { ...d.backends.whisper, ...(c.backends || {}).whisper } }, gaming: { ...d.gaming, ...(c.gaming || {}) } };
+  return { ...d, ...c, backends: { comfyui: { ...d.backends.comfyui, ...(c.backends || {}).comfyui }, lmstudio: { ...d.backends.lmstudio, ...(c.backends || {}).lmstudio }, whisper: { ...d.backends.whisper, ...(c.backends || {}).whisper } }, gaming: { ...d.gaming, ...(c.gaming || {}) }, mining: { ...d.mining, ...(c.mining || {}) } };
 }
 
 function defaultLimits() {
