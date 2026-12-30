@@ -217,7 +217,7 @@ export class MarketBook {
       // L-23 (fuzz): ratios / models are peer-written maps; lookups by a caller-chosen tool name ("constructor", "__proto__")
       // hit Object.prototype ("includes is not a function", a function counted as a ratio). Keep own, well-typed entries only.
       const ratios = Object.create(null), models = Object.create(null);
-      for (const [k, v] of Object.entries(m.ratios && typeof m.ratios === "object" ? m.ratios : {})) if (typeof v === "number" && Number.isFinite(v)) ratios[k] = v;
+      for (const [k, v] of Object.entries(m.ratios && typeof m.ratios === "object" ? m.ratios : {})) if (typeof v === "number" && Number.isFinite(v) && v > 0 && v < 100) ratios[k] = v;
       for (const [k, v] of Object.entries(m.models && typeof m.models === "object" ? m.models : {})) if (Array.isArray(v)) models[k] = v.filter((x) => typeof x === "string");
       this.asks.set(m.peerId, { wallet: m.wallet, ratios, models, trusted: !!m.trusted, ts: m.ts, seen: from ? Date.now() : Number(m.ts) || 0 }); // seen: phase2 L-26
       this.rawAsks.set(m.peerId, m);
