@@ -94,7 +94,7 @@ function checkCanary(tool, expect, result) {
   const text = result && typeof result.text === "string" ? result.text : "";
   if (expect.kind === "echo") {
     const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
-    return norm(visibleText(text)).includes(norm(expect.code)) ? { ok: true } : { ok: false, reason: "llm canary: the reply did not contain the requested code" };
+    const visible = visibleText(text).trim(); const codeTokens = visible.toLowerCase().match(/[a-z]+-[0-9]{4}/g) || []; if (visible.length > 256 || codeTokens.length > 3) return { ok: false, reason: "llm canary: echo reply enumerates the code space" }; return norm(visible).includes(norm(expect.code)) ? { ok: true } : { ok: false, reason: "llm canary: the reply did not contain the requested code" };
   }
   if (expect.kind === "sum") {
     const nums = (visibleText(text).replace(/(\d),(\d{3})/g, "$1$2").match(/-?\d+/g) || []).map(Number);
