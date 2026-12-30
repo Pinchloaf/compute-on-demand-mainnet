@@ -41,7 +41,7 @@ export function encodeOp(contract, fn, rawArgs) {
   const f = iface.getFunction(fn);
   const vals = rawArgs ? String(rawArgs).split(",").map((x) => x.trim()) : [];
   if (vals.length !== f.inputs.length) throw new Error(`${f.format("sighash")} takes ${f.inputs.length} args, got ${vals.length}`);
-  return iface.encodeFunctionData(f, vals.map((v, i) => (f.inputs[i].type === "bool" ? v === "true" : v)));
+  return iface.encodeFunctionData(f, vals.map((v,i)=>{if(f.inputs[i].type!=="bool")return v;if(v==="true")return true;if(v==="false")return false;throw new Error(`${f.format("sighash")} arg ${i+1} must be true or false, got ${JSON.stringify(v)}`);}));
 }
 
 async function main() {
