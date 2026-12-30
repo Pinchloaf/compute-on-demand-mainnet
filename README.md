@@ -9,6 +9,8 @@ There are two modes in this repo:
 
 > **Status:** live on **Base mainnet** (chain 8453) since 2026-12-26, in a soft launch with low limits. **Real funds.** Contracts: [`networks/base/chain.json`](networks/base/chain.json). Sections below that mention Base Sepolia describe the development and test setup.
 
+**Community:** Join our [Discord](https://discord.gg/TmC2uWX52) for discussion and hosting help.
+
 ## Install on Base mainnet (Windows + LM Studio)
 
 This repository runs on **Base mainnet (chain 8453) with real USDC and real Base ETH**. Launch limits: 50 USDC per job, 50 USDC per session, 10,000 USDC total in escrow, 100 USDC stake per wallet.
