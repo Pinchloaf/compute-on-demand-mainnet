@@ -9,7 +9,7 @@ There are two modes in this repo:
 
 > **Status:** live on **Base mainnet** (chain 8453) since 2026-12-26, in a soft launch with low limits. **Real funds.** Contracts: [`networks/base/chain.json`](networks/base/chain.json). Sections below that mention Base Sepolia describe the development and test setup.
 
-**Community:** Join our [Discord](https://discord.gg/TmC2uWX52) for discussion and hosting help.
+**Community:** Join our [Discord](https://discord.gg/sBV2ZyFHyS) for discussion and hosting help.
 
 ## Install on Base mainnet (Windows + LM Studio)
 
