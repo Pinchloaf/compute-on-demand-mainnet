@@ -44,7 +44,7 @@ function cpuTask(task, input) {
 }
 /** Parse JSON without rounding integers outside Number.MAX_SAFE_INTEGER, then emit sorted keys. */
 function canonicalizeJson(input) {
-  const markers = [];
+  const markers = []; const rawIntSentinels = new WeakMap(); // unforgeable: parsed user JSON can never be a key
   let rewritten = "", i = 0, str = false;
   const text = String(input);
   while (i < text.length) {
@@ -75,13 +75,13 @@ function canonicalizeJson(input) {
     } else (rewritten += c), (i += 1);
   }
   const restore = (v) => {
-    if (typeof v === "string" && /^\u0000INT\d+\u0000$/.test(v)) return { __rawInt: markers[Number(v.slice(4, -1))] };
+    if (typeof v === "string" && /^\u0000INT\d+\u0000$/.test(v)) { const sentinel = {}; rawIntSentinels.set(sentinel, markers[Number(v.slice(4, -1))]); return sentinel; }
     if (Array.isArray(v)) return v.map(restore);
     if (v && typeof v === "object") return Object.fromEntries(Object.keys(v).map((k) => [k, restore(v[k])]));
     return v;
   };
   const emit = (v) => {
-    if (v && typeof v === "object" && v.__rawInt) return v.__rawInt;
+    if (v && typeof v === "object" && rawIntSentinels.has(v)) return rawIntSentinels.get(v);
     if (Array.isArray(v)) return "[" + v.map(emit).join(",") + "]";
     if (v && typeof v === "object") return "{" + Object.keys(v).sort().map((k) => JSON.stringify(k) + ":" + emit(v[k])).join(",") + "}";
     return JSON.stringify(v);
