@@ -38,12 +38,21 @@ export function plausible(tool, args, result) {
   }
   return { ok: true };
 }
+// Canonical JSON: object key order is not significant in a provider's result, so a correct
+// value serialized with keys in a different order must not fail the audit. Arrays keep
+// their order (it is significant); scalars use JSON.stringify.
+function canonical(v) {
+  if (Array.isArray(v)) return "[" + v.map(canonical).join(",") + "]";
+  if (v && typeof v === "object") return "{" + Object.keys(v).sort().map((k) => JSON.stringify(k) + ":" + canonical(v[k])).join(",") + "}";
+  return JSON.stringify(v);
+}
+
 /** Deep check (sampled). Returns { ok, reason, kind } or null when this tool has no deep check. */
 export function deepCheck(tool, args, result) {
   if (tool === "run_cpu_task") {
     let want;
     try { want = JOBS.cpuTask(args.task, String(args.input ?? "")); } catch { return null; }
-    const same = JSON.stringify(want) === JSON.stringify(result && result.value);
+    const same = canonical(want) === canonical(result && result.value);
     return { ok: same, kind: "recompute", reason: same ? undefined : "recomputed " + args.task + " locally: the provider's answer is wrong" };
   }
   return null;
