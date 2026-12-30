@@ -104,7 +104,7 @@ export class TokenBuckets {
 /** X-4: a bid's agent-chain position (signed fields; absent on bids from older nodes = hop 1, no chain id). */
 export function jobRoot(id) { return ethers.id("cod-chain-root:" + String(id)).slice(2, 18); }
 export function bidChain(msg) {
-  const hop = Number.isInteger(msg && msg.hop) && msg.hop >= 1 && msg.hop <= 1000 ? msg.hop : 1;
+  const hop = Number.isInteger(msg && msg.hop) && msg.hop >= 1 ? msg.hop : 1; // no upper wrap: a hop past maxHop must reach the max_hop decline, not reset to 1
   const root = typeof (msg && msg.root) === "string" && /^[0-9a-f]{16,64}$/.test(msg.root) ? msg.root : null;
   return { hop, root };
 }
@@ -732,7 +732,7 @@ export class ProviderNode {
     {
       const { hop, root } = bidChain(msg);
       this.bidCtx ||= new Map(); this.serving ||= new Map(); this.maxHop ||= 10; // (tests build providers without the constructor)
-      const why = hop > this.maxHop ? "max_hop" : root && ([...this.serving.values()].some((x) => x.root === root) || this.ownChain?.(root)) ? "loop" : null;
+      const why = hop > this.maxHop ? "max_hop" : root && ([...this.serving.values()].some((x) => x.root === root) || [...this.bidCtx].some(([id, x]) => id !== msg.bidId && x.root === root && this.accepted?.get(id)?.until > Date.now()) || this.ownChain?.(root)) ? "loop" : null; // accepted-but-not-yet-serving counts too: this chain already came through us
       if (why) {
         this.stats[why === "loop" ? "declinedLoop" : "declinedMaxHop"] = (this.stats[why === "loop" ? "declinedLoop" : "declinedMaxHop"] || 0) + 1;
         this.log(`[${this.name}] bid ${msg.bidId} declined: ${why === "loop" ? `agent-chain loop (this node is already working on chain ${root})` : `agent-chain hop ${hop} > max ${this.maxHop}`}`);

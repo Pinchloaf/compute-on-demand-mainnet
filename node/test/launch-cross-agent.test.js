@@ -129,12 +129,12 @@ test("X-4 (c)(d): sub-jobs inherit hop + chain id; depth cap, bad parent, sub-jo
   // provider side: signed fields, sanitised; old bids = hop 1
   assert.deepEqual(bidChain({}), { hop: 1, root: null });
   assert.deepEqual(bidChain({ hop: 4, root: "cccccccccccccccc" }), { hop: 4, root: "cccccccccccccccc" });
-  assert.deepEqual(bidChain({ hop: "9", root: "../../x" }), { hop: 1, root: null });
+  assert.deepEqual(bidChain({ hop: "9", root: "../../x" }), { hop: 1, root: null });   assert.deepEqual(bidChain({ hop: 1001, root: "cccccccccccccccc" }), { hop: 1001, root: "cccccccccccccccc" }, "hop past the old 1000 cap must not wrap to 1 and evade max_hop");
   assert.match(jobRoot("12"), /^[0-9a-f]{16}$/);
   // a chain this node posted into (it started it, or forwarded it) is a loop for its provider too
   b.ownRoots = new Map([["dddddddddddddddd", Date.now()]]);
   assert.ok(b.inChain("dddddddddddddddd") && !b.inChain("eeeeeeeeeeeeeeee") && !b.inChain(null));
   const src = fs.readFileSync(new URL("../src/provider.js", import.meta.url), "utf8");
-  assert.match(src, /root && \(\[\.\.\.this\.serving\.values\(\)\]\.some\(\(x\) => x\.root === root\) \|\| this\.ownChain\?\.\(root\)\) \? "loop"/);
+  assert.match(src, /root && \(\[\.\.\.this\.serving\.values\(\)\]\.some\(\(x\) => x\.root === root\) \|\| \[\.\.\.this\.bidCtx\]\.some\(\(\[id, x\]\) => id !== msg\.bidId && x\.root === root && this\.accepted\?\.get\(id\)\?\.until > Date\.now\(\)\) \|\| this\.ownChain\?\.\(root\)\) \? "loop"/);
   assert.match(fs.readFileSync(new URL("../src/buyer.js", import.meta.url), "utf8"), /hop: sub\.hop, root: sub\.root/);
 });
