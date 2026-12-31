@@ -809,6 +809,7 @@ export function createOpenAiProxy({
       asyncRelease,
       onDelta,
       onProgress,
+      canRetry: wantStream ? () => !emittedVisible : undefined,
       onUpdate: noteJob,
       onReleaseError: (err) => {
         releaseErrors.push({ at: Date.now(), error: String(err && err.message || err) });

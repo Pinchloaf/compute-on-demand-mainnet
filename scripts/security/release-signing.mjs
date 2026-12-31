@@ -77,7 +77,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === new URL(import.meta.url
     const i = process.argv.indexOf("--private-out");
     if (i < 0) throw new Error("--private-out <path outside the repo> is required");
     const out = path.resolve(process.argv[i + 1]);
-    if (out.startsWith(path.resolve(path.dirname(new URL(import.meta.url).pathname), "../.."))) throw new Error("refusing to write the private key inside the repository");
+    const repoReal = fs.realpathSync(path.resolve(path.dirname(new URL(import.meta.url).pathname), "../.."));
+    const parentReal = fs.realpathSync(path.dirname(out));
+    const targetReal = path.join(parentReal, path.basename(out));
+    try { if (fs.lstatSync(out).isSymbolicLink()) throw new Error("refusing to write the private key through a symlink"); } catch (e) { if (e && e.code !== "ENOENT") throw e; }
+    const rel = path.relative(repoReal, targetReal);
+    if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) throw new Error("refusing to write the private key inside the repository");
     const k = process.argv.includes("--ed25519") ? keygenEd25519() : keygen();
     fs.writeFileSync(out, k.privatePem, { mode: 0o600, flag: "wx" });
     console.log("private key written to " + out + " (keep it offline; never commit it)");

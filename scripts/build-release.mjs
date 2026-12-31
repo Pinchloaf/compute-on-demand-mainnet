@@ -160,9 +160,12 @@ async function main() {
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), "cod-release-"));
   const top = path.join(stage, name);
   for (const f of files) {
+    const src = path.join(ROOT, f);
+    const st = fs.lstatSync(src);
+    if (st.isSymbolicLink() || !st.isFile()) throw new Error(`refusing to package symlink or non-regular file: ${f}`);
     const to = path.join(top, f);
     fs.mkdirSync(path.dirname(to), { recursive: true });
-    fs.copyFileSync(path.join(ROOT, f), to);
+    fs.copyFileSync(src, to);
   }
   fs.copyFileSync(path.join(ROOT, "installer", "README-INSTALL.txt"), path.join(top, "README-INSTALL.txt"));
   if (MAINNET) makeMainnetRelease(top);

@@ -32,7 +32,10 @@ const jsonReplacer = (k, v) => (typeof v === "bigint" ? v.toString() : v);
 
 export function isEmptyResult(result) {
   if (result == null) return true;
-  if (result.type === "text") return !String(result.text ?? "").trim();
+  if (result.type === "text") {
+    if (Array.isArray(result.tool_calls) && result.tool_calls.length > 0) return false;
+    return !String(result.text ?? "").trim();
+  }
   if (result.type === "json") return result.value == null;
   return false;
 }

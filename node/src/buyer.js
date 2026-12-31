@@ -213,6 +213,9 @@ export class Buyer {
     this.autoAppealMaxUsd = Number(process.env.COD_BUYER_AUTO_APPEAL_MAX_USD ?? 5);
     this.disputeLoop = process.env.COD_BUYER_DISPUTE_LOOP !== "0";
     this.silentPeers = new Map(); // L-19: peerId -> when it last ignored a bid it was expected to answer
+    this.providerGasCache = new Map(); // wallet -> { ok, eth, at }
+    this.failedProviders = new Map(); // wallet|peerId -> { until, reason }
+    this.minProviderEth = ethers.parseEther(String(process.env.COD_MIN_PROVIDER_ETH || process.env.COD_MIN_ETH || (cfg && cfg.minEth) || "0.000005"));
     this.prefs = new QualityPrefs(prefsFile); // min quality score + personal blocklist
     this.maxResultBytes = resultLimit(maxResultBytes);
     // End-to-end encryption (docs/privacy.md): job arguments are encrypted to a single-use key the provider publishes in its
@@ -303,7 +306,7 @@ export class Buyer {
       // explicit "busy" from a provider that would have taken the bid: not a failure, a reason to wait and bid again
       // "daily_limit": the owner's daily job cap is spent; waiting won't help, but the buyer can say why nothing came back
       // "no_deposit" (launch L-12): would take it, but only as a non-disputable job (its dispute deposit is too small)
-      if ((acc.reason === "busy" || acc.reason === "daily_limit" || acc.reason === "no_deposit" || acc.reason === "no_gas" || acc.reason === "below_gas_cost") && !(pb.declines || (pb.declines = [])).some((d) => d.peerId === acc.peerId)) pb.declines.push({ peerId: acc.peerId, wallet: acc.wallet, reason: acc.reason, running: Number(acc.running) || 0, held: Number(acc.held) || 0, max: Number(acc.max) || null });
+      if ((acc.reason === "busy" || acc.reason === "daily_limit" || acc.reason === "no_deposit" || acc.reason === "no_gas" || acc.reason === "below_gas_cost" || acc.reason === "loop" || acc.reason === "max_hop") && !(pb.declines || (pb.declines = [])).some((d) => d.peerId === acc.peerId)) pb.declines.push({ peerId: acc.peerId, wallet: acc.wallet, reason: acc.reason, running: Number(acc.running) || 0, held: Number(acc.held) || 0, max: Number(acc.max) || null });
       return { ok: true };
     }
     // R2-5: accepts are signed but peer ids are free. One accept per peer and at most 256 per bid; each one costs a registry
@@ -549,13 +552,13 @@ export class Buyer {
     const askWallet = (peer) => this.book.asks.get(peer)?.wallet;
     await this.quality.many([...expect.keys()].map(askWallet)).catch(() => {});
     for (const [peer, est] of expect) {
-      if (prefsUse.blocked(askWallet(peer), peer) || isExcl(askWallet(peer), peer)) expect.delete(peer);
+      if (prefsUse.blocked(askWallet(peer), peer) || isExcl(askWallet(peer), peer) || this.providerCooldown(askWallet(peer), peer)) expect.delete(peer);
       else expect.set(peer, est * rankFactor(this.quality.cached(askWallet(peer))));
     }
     dropSilent(this.silentPeers, expect, this.book); // L-19: don't wait for peers that ignored the last bid and have not announced since
     const cheaperPending = (acc) => {
       const best = Math.min(...acc.filter((x) => !prefsUse.blocked(x.wallet, x.peerId) && !isExcl(x.wallet, x.peerId)).map((x) => (validPrice(x.priceUsd) ? x.priceUsd * rankFactor(this.quality.cached(x.wallet)) : Infinity)));
-      const seen = new Set(acc.map((x) => x.peerId));
+      const seen = new Set([...acc, ...(pb.declines || [])].map((x) => x.peerId));
       for (const [peer, est] of expect) if (!seen.has(peer) && est < best * 0.999) return true;
       return false;
     };
@@ -579,8 +582,18 @@ export class Buyer {
       const pin = this.pinned(tool, ref, a.model, { price: a.price, specHash: a.specHash }, want); // exact model pinned in the spec + meets our constraint
       if (!pin || !validPrice(a.priceUsd) || !(a.priceUsd <= max) || a.wallet.toLowerCase() === this.signer.address.toLowerCase()) continue;
       const wasKnown = known(a);
+      const cool = this.providerCooldown(a.wallet, a.peerId);
+      if (cool) {
+        excluded.push({ peerId: a.peerId, wallet: a.wallet, reason: `provider in cooldown after recent failure (${cool})` });
+        continue;
+      }
       const chain = await this.verifyPeerCached(a.peerId);
       if (!chain || chain.wallet.toLowerCase() !== a.wallet.toLowerCase()) { if (!wasKnown) unknownFails++; continue; } // unregistered / lying
+      if (!(await this.providerHasGas(a.wallet))) {
+        excluded.push({ peerId: a.peerId, wallet: a.wallet, reason: "no_gas: provider wallet has insufficient ETH to commit results on-chain" });
+        if (!pb.declines.some((d) => d.peerId === a.peerId)) pb.declines.push({ peerId: a.peerId, wallet: a.wallet, reason: "no_gas", running: 0, held: 0, max: null });
+        continue;
+      }
       if (trustedOnly && !chain.trusted) continue;
       if (disputable && !(await this.canDispute(chain, a.priceUsd, tool))) {
         // name the actual cause: a missing verifier is not fixed by re-bidding non-disputable on the provider's behalf
@@ -830,28 +843,128 @@ export class Buyer {
    * the original job follows the normal rules (Committed, then paid at release or finalize, or challenged): the buyer
    * can then have paid for both jobs. Only jobs still Funded with nothing committed are retried.
    */
+  /** Check whether a provider wallet has enough ETH to commit a result on-chain (cached 60s; fails open on RPC error or stub chains). */
+  async providerHasGas(wallet) {
+    if (!wallet || process.env.COD_CHECK_PROVIDER_GAS === "0") return true;
+    if (!this.chain || typeof this.chain.getBalance !== "function") return true;
+    const key = String(wallet).toLowerCase();
+    const ttlMs = Number(process.env.COD_PROVIDER_GAS_CACHE_MS) > 0 ? Number(process.env.COD_PROVIDER_GAS_CACHE_MS) : 60_000;
+    this.providerGasCache ||= new Map();
+    const now = Date.now();
+    const hit = this.providerGasCache.get(key);
+    if (hit && now - hit.at < ttlMs) return hit.ok;
+    const minEth = this.minProviderEth ?? ethers.parseEther(String(process.env.COD_MIN_PROVIDER_ETH || process.env.COD_MIN_ETH || "0.000005"));
+    try {
+      const bal = await this.chain.getBalance(wallet);
+      const ok = BigInt(bal) >= minEth;
+      this.providerGasCache.set(key, { ok, eth: bal, at: now });
+      if (this.providerGasCache.size > 500) {
+        for (const [k, v] of this.providerGasCache) { if (now - v.at >= ttlMs || this.providerGasCache.size > 400) this.providerGasCache.delete(k); else break; }
+      }
+      if (!ok) this.log(`[buyer] skipping provider ${String(wallet).slice(0, 10)}…: wallet has ${ethers.formatEther(bal)} ETH (< ${ethers.formatEther(minEth)} ETH needed for commit gas)`);
+      return ok;
+    } catch {
+      return true; // transient RPC failure: fail open
+    }
+  }
+  /** Put a provider that failed to deliver/commit in temporary cooldown so subsequent jobs route elsewhere. */
+  markProviderFailed(wallet, peerId, reason) {
+    const cooldownMs = Number(process.env.COD_PROVIDER_COOLDOWN_MS) >= 0 ? Number(process.env.COD_PROVIDER_COOLDOWN_MS) : 300_000;
+    if (cooldownMs <= 0) return;
+    this.failedProviders ||= new Map();
+    const until = Date.now() + cooldownMs;
+    const entry = { until, reason: String(reason || "failed") };
+    for (const k of [wallet, peerId]) if (k) this.failedProviders.set(String(k).toLowerCase(), entry);
+    if (this.failedProviders.size > 500) {
+      const now = Date.now();
+      for (const [k, v] of this.failedProviders) { if (v.until <= now || this.failedProviders.size > 400) this.failedProviders.delete(k); else break; }
+    }
+  }
+  /** Active cooldown reason for a provider, or null. */
+  providerCooldown(wallet, peerId) {
+    if (!this.failedProviders || !this.failedProviders.size) return null;
+    const now = Date.now();
+    for (const k of [wallet, peerId]) {
+      if (!k) continue;
+      const key = String(k).toLowerCase();
+      const hit = this.failedProviders.get(key);
+      if (hit) {
+        if (hit.until > now) return hit.reason;
+        this.failedProviders.delete(key);
+      }
+    }
+    return null;
+  }
   async runJob(tool, args, opts = {}) {
     const raw = opts.retries ?? process.env.COD_JOB_RETRIES;
     let max = raw == null || raw === "" ? 2 : Math.floor(Number(raw));
     if (!Number.isFinite(max) || max < 0) max = 2;
-    max = Math.min(max, 5);
+    max = Math.min(max, 6);
     if (opts.peer || max === 0 || tool === "host") return this._runJobSpread(tool, args, opts);
+    const rawDl = opts.requeueDeadlineMs ?? process.env.COD_REQUEUE_DEADLINE_MS;
+    const dlMs = rawDl != null && rawDl !== "" && Number(rawDl) > 0 ? Number(rawDl) : 180_000;
+    const capDl = opts.deadlineSec && Number(opts.deadlineSec) > 0 ? Math.min(dlMs, Number(opts.deadlineSec) * 1000) : dlMs;
+    const requeueUntil = Date.now() + capDl;
+    const rawBackoff = opts.backoffMs ?? process.env.COD_REQUEUE_BACKOFF_MS;
+    const backoffBaseMs = rawBackoff != null && rawBackoff !== "" && Number(rawBackoff) >= 0 ? Number(rawBackoff) : 1000;
     const exclude = [...(opts.exclude || [])];
     const retries = [];
+    const RETRYABLE_ERR_CODES = new Set(["provider_busy", "provider_unreachable", "provider_refused", "no_gas", "timeout"]);
+    const finalizeOut = (out) => {
+      if (!retries.length || !out || typeof out !== "object") return out;
+      const retryNote = `requeued ${retries.length} time(s) on another provider; each earlier funded job stays in escrow until its deadline and is refunded then (automatically where auto-refund is on) unless that provider commits a result late, in which case the normal payment / dispute rules apply to it`;
+      if (out.status === "unfilled") {
+        // Issue #9 (#62): do not hide earlier funded failure(s) behind "nothing was locked"
+        const lockedUsd = Math.round(retries.reduce((s, r) => s + (Number(r.priceUsd) || 0), 0) * 1e6) / 1e6;
+        const origSummary = retries.map((r) => `job #${r.jobId} (${r.provider ? String(r.provider).slice(0, 10) + "…" : "unknown"}: ${r.reason})`).join("; ");
+        return {
+          ...out,
+          lockedUsd: lockedUsd || out.lockedUsd || 0,
+          reason: `earlier attempt(s) failed [${origSummary}] and requeue found no other available provider (${String(out.reason || "unfilled").replace(/;?s*nothing was locked.?/gi, "")})`,
+          retries,
+          retryNote,
+        };
+      }
+      return { ...out, retries, retryNote };
+    };
     for (let attempt = 0; ; attempt++) {
       const left = max - attempt;
-      const out = await this._runJobSpread(tool, args, { ...opts, exclude: [...exclude], abortOnStall: left > 0 });
-      const why = left > 0 && out && out.jobId ? await this.retryReason(out) : null;
-      if (!why) {
-        if (!retries.length || !out || typeof out !== "object") return out;
-        return { ...out, retries, retryNote: `retried ${retries.length} time(s) on another provider; each earlier job stays in escrow until its deadline and is refunded then (automatically where auto-refund is on) unless that provider commits a result late, in which case the normal payment / dispute rules apply to it` };
+      // Revocable per-attempt onDelta wrapper (Issue #9 8232183125): a late chunk from a stalled attempt can never mix into a retry
+      let attemptActive = true;
+      const attemptOnDelta = typeof opts.onDelta === "function" ? (d) => { if (attemptActive) opts.onDelta(d); } : opts.onDelta;
+      const attemptOnProgress = typeof opts.onProgress === "function" ? (p) => { if (attemptActive) opts.onProgress(p); } : opts.onProgress;
+      let out = null;
+      let thrown = null;
+      try {
+        out = await this._runJobSpread(tool, args, { ...opts, onDelta: attemptOnDelta, onProgress: attemptOnProgress, exclude: [...exclude], abortOnStall: left > 0 });
+      } catch (e) {
+        thrown = e;
+      } finally {
+        attemptActive = false;
       }
+      const canRetry = typeof opts.canRetry === "function" ? Boolean(opts.canRetry()) : true;
+      const timeRemaining = requeueUntil - Date.now();
+      if (thrown) {
+        const code = thrown && thrown.code;
+        if (left <= 0 || !canRetry || timeRemaining <= 0 || !RETRYABLE_ERR_CODES.has(code)) throw thrown;
+        const why = String(thrown.message || code);
+        this.log(`[buyer] attempt ${attempt + 1} failed (${code}: ${why.slice(0, 120)}); requeuing on another provider (${left} retr${left === 1 ? "y" : "ies"} left)`);
+        opts.onUpdate?.({ status: "Retrying", reason: why, retries: retries.length + 1 });
+        const delay = backoffBaseMs > 0 ? Math.min(timeRemaining, Math.min(15_000, backoffBaseMs * (2 ** attempt)) + Math.floor(Math.random() * Math.min(500, backoffBaseMs))) : 0;
+        if (delay > 0) await sleep(delay);
+        continue;
+      }
+      const why = left > 0 && canRetry && timeRemaining > 0 && out && out.jobId ? await this.retryReason(out) : null;
+      if (!why) return finalizeOut(out);
       const rec = this.jobs && this.jobs.get(out.jobId);
       const peer = (rec && rec.peer) || {};
       for (const x of [peer.peerId, peer.wallet]) if (x) exclude.push(String(x));
-      retries.push({ jobId: String(out.jobId), status: out.status, reason: why, provider: peer.wallet || peer.peerId || null, deadline: out.deadline ?? null, refund: "not refundable before its deadline; refunded at the deadline (call job_refund / refund after it, or let auto-refund do it)" });
-      this.log(`[buyer] job #${out.jobId} ${why}; retrying on another provider (${left} retr${left === 1 ? "y" : "ies"} left). The original escrow is refunded at its deadline.`);
+      this.markProviderFailed(peer.wallet, peer.peerId, why);
+      retries.push({ jobId: String(out.jobId), status: out.status, reason: why, provider: peer.wallet || peer.peerId || null, priceUsd: out.priceUsd ?? (out.market && out.market.filledUsd) ?? null, deadline: out.deadline ?? null, refund: "not refundable before its deadline; refunded at the deadline (call job_refund / refund after it, or let auto-refund do it)" });
+      this.log(`[buyer] job #${out.jobId} ${why}; requeuing on another provider (${left} retr${left === 1 ? "y" : "ies"} left). The original escrow is refunded at its deadline.`);
       opts.onUpdate?.({ status: "Retrying", retryOf: String(out.jobId), reason: why, retries: retries.length });
+      const delay = backoffBaseMs > 0 ? Math.min(timeRemaining, Math.min(15_000, backoffBaseMs * (2 ** attempt)) + Math.floor(Math.random() * Math.min(500, backoffBaseMs))) : 0;
+      if (delay > 0) await sleep(delay);
     }
   }
   /** Why a finished attempt should be retried elsewhere, or null. Only a job still Funded with nothing committed. */
@@ -1029,6 +1142,10 @@ export class Buyer {
           errors.push(`${p.peerId.slice(-6)}: no dispute deposit (pass disputable: false to hire it anyway; the job could not be challenged)`);
           continue;
         }
+      }
+      if (!(await this.providerHasGas(p.wallet))) {
+        errors.push(`${p.peerId.slice(-6)}: no_gas: provider wallet has insufficient ETH to commit results on-chain`);
+        continue;
       }
       const offerDirect = this.offers && this.offers.get(p.peerId);
       return this.payAndRun(p, { ...q, ...(deadlineSec ? { deadlineSec } : {}), maxResultBytes: resultMax, jobKey: sealedQuote ? q.jobKey : undefined, requireEncryption, llmProto: q.llmProto || (offerDirect && offerDirect.llmProto) || null, llmStream: Boolean(q.llmStream || (offerDirect && offerDirect.llmStream)), ...(isPrivate ? { private: true } : {}) }, { release, asyncRelease, onReleaseError, onDelta, onProgress, stallTimeoutMs, onUpdate, disputable });

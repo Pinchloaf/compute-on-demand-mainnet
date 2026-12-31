@@ -166,7 +166,7 @@ export class Runtime {
       const b = this._buyer;
       const me = (await this.wallet.address()).toLowerCase();
       const now = await chainNow(b.chain);
-      for (const rec of this._results.listOpen(50)) {
+      for (const rec of this._results.listOpen(Infinity)) {
         if (rec.deadline && now <= Number(rec.deadline)) continue;
         const j = await b.c.escrow.jobs(rec.jobId).catch(() => null);
         if (!j || String(j.buyer).toLowerCase() !== me) continue;

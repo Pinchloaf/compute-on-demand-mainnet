@@ -583,12 +583,23 @@ async function lmChatStream(base, config, { model, messages, maxTokens, temperat
     // A stream that never sends a newline (broken or hostile backend) must not buffer without bound.
     const MAX_SSE_LINE = 1_000_000;
     const MAX_SSE_TEXT = 4_000_000;
-    const eat = (line) => {
-      if (!line.startsWith("data:")) return;
-      const d = line.slice(5).trim();
-      if (!d || d === "[DONE]") return;
+    let sseEvent = "";
+    let sseData = [];
+    const flushEvent = () => {
+      const ev = sseEvent;
+      const raw = sseData.join("\n").trim();
+      sseEvent = "";
+      sseData = [];
+      if (!raw || raw === "[DONE]") return;
       let j;
-      try { j = JSON.parse(d); } catch { return; }
+      try { j = JSON.parse(raw); } catch {
+        if (ev === "error") throw Object.assign(Error(`${label} generation error: ${raw.slice(0, 200)}`), { code: "backend_stream_error" });
+        return;
+      }
+      if (ev === "error" || (j && j.error)) {
+        const em = typeof j.error === "string" ? j.error : (j.error && (j.error.message || j.error.code || JSON.stringify(j.error))) || raw;
+        throw Object.assign(Error(`${label} generation error: ${String(em).slice(0, 200)}`), { code: "backend_stream_error" });
+      }
       const ch = j.choices && j.choices[0];
       const delta = (ch && ch.delta) || {};
       const c = typeof delta.content === "string" ? delta.content : "";
@@ -633,6 +644,11 @@ async function lmChatStream(base, config, { model, messages, maxTokens, temperat
       if (j.usage) usage = j.usage;
       if (j.timings) timings = j.timings;
     };
+    const eat = (line) => {
+      if (line === "") { flushEvent(); return; }
+      if (line.startsWith("event:")) { sseEvent = line.slice(6).trim(); return; }
+      if (line.startsWith("data:")) { sseData.push(line.slice(5).replace(/^ /, "")); return; }
+    };
     try {
       for await (const part of r.body) {
         pending += dec.decode(part, { stream: true });
@@ -644,10 +660,11 @@ async function lmChatStream(base, config, { model, messages, maxTokens, temperat
           pending = pending.slice(i + 1);
         }
       }
-      if (pending) eat(pending);
+      if (pending) eat(pending.replace(/\r$/, ""));
+      flushEvent();
     } catch (e) {
       if (thinkIgnored) throw Object.assign(Error("thinking switch ignored by the model's template"), { code: "think_ignored" });
-      if (e && e.code === "sse_limit") throw e; // never turn an oversized stream into a committed partial answer
+      if (e && (e.code === "sse_limit" || e.code === "backend_stream_error")) throw e; // never turn an oversized or errored stream into a committed partial answer
       if (!(soft && !(signal && signal.aborted))) throw lost(e);
     }
     if (thinkIgnored) throw Object.assign(Error("thinking switch ignored by the model's template"), { code: "think_ignored" });
