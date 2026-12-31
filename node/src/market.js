@@ -11,6 +11,7 @@
 import crypto from "node:crypto";
 import { S, hostRate, normalizeHostSpec } from "./shared.js";
 import { specHash, units, contracts } from "./chain.js";
+import { BUNDLE_TOOL, BUNDLE_ALLOWED_TOOLS, normalizeBundleTasks, bundleSpecHash, sumTaskPricesUnits, maxBundleTasks } from "./bundle.js";
 import { verifyOfferSig } from "./sig.js";
 
 /** L-17 announce interval max(10 s, min(240 s, 0.5 s x N)); an ask is "fresh" for two intervals + 10 s (L-19, L-26). */
@@ -32,6 +33,13 @@ const median = (a) => {
 
 /** Reference (list) price in USD for a job, or per minute for tool "host". */
 export function reference(pricing, tool, args) {
+  if (tool === BUNDLE_TOOL) {
+    const tasks = normalizeBundleTasks(args && args.tasks, pricing);
+    const taskRefs = tasks.map((t) => reference(pricing, t.tool, t.args));
+    const { totalUsd } = sumTaskPricesUnits(taskRefs.map((r) => r.refUsd), { mode: "round6" });
+    const normTasks = taskRefs.map((r, i) => ({ tool: tasks[i].tool, args: r.args }));
+    return { args: { v: 1, tasks: normTasks }, refUsd: totalUsd, taskRefUsds: taskRefs.map((r) => r.refUsd), unit: "per bundle", specHash: bundleSpecHash(normTasks) };
+  }
   if (tool === "host") {
     const spec = normalizeHostSpec(args, pricing.hosting);
     return { args: spec, refUsd: hostRate(spec, pricing.hosting).usdPerMinute, unit: "per minute", specHash: specHash(spec) };
@@ -53,6 +61,10 @@ const PUBLIC_FIELDS = {
   run_cpu_task: ["task"],
 };
 export function publicArgs(tool, args = {}) {
+  if (tool === BUNDLE_TOOL) {
+    const list = Array.isArray(args && args.tasks) ? args.tasks : [];
+    return { v: 1, tasks: list.map((t) => ({ tool: t.tool, price: publicArgs(t.tool, t.args || {}) })) };
+  }
   if (tool === "host") return args;
   const f = PUBLIC_FIELDS[tool];
   if (!f) throw new Error("Unknown tool");
@@ -73,6 +85,19 @@ const num = (v, lo, hi) => {
 };
 /** Reference price from public args only (bounds as in normalizeArgs). Returns { pub, refUsd, unit }. */
 export function priceRef(pricing, tool, pub) {
+  if (tool === BUNDLE_TOOL) {
+    if (!pub || typeof pub !== "object" || !Array.isArray(pub.tasks) || pub.tasks.length < 1 || pub.tasks.length > maxBundleTasks()) throw new Error("bad bundle price");
+    const tasks = [];
+    const taskRefUsds = [];
+    for (const item of pub.tasks) {
+      if (!item || typeof item !== "object" || !BUNDLE_ALLOWED_TOOLS.includes(item.tool)) throw new Error("bad bundle task");
+      const r = priceRef(pricing, item.tool, item.price);
+      tasks.push({ tool: item.tool, price: r.pub });
+      taskRefUsds.push(r.refUsd);
+    }
+    const { totalUsd } = sumTaskPricesUnits(taskRefUsds, { mode: "round6" });
+    return { pub: { v: 1, tasks }, refUsd: totalUsd, taskRefUsds, unit: "per bundle" };
+  }
   if (tool === "host") {
     const r = reference(pricing, "host", pub);
     return { pub: r.args, refUsd: r.refUsd, unit: r.unit };
@@ -219,7 +244,9 @@ export class MarketBook {
       const ratios = Object.create(null), models = Object.create(null);
       for (const [k, v] of Object.entries(m.ratios && typeof m.ratios === "object" ? m.ratios : {})) if (typeof v === "number" && Number.isFinite(v)) ratios[k] = v;
       for (const [k, v] of Object.entries(m.models && typeof m.models === "object" ? m.models : {})) if (Array.isArray(v)) models[k] = v.filter((x) => typeof x === "string");
-      this.asks.set(m.peerId, { wallet: m.wallet, ratios, models, trusted: !!m.trusted, ts: m.ts, seen: from ? Date.now() : Number(m.ts) || 0 }); // seen: phase2 L-26
+      const bundleProto = typeof m.bundleProto === "string" ? m.bundleProto.slice(0, 16) : null;
+      const bundleMaxTasks = typeof m.bundleMaxTasks === "number" && Number.isFinite(m.bundleMaxTasks) ? m.bundleMaxTasks : null;
+      this.asks.set(m.peerId, { wallet: m.wallet, ratios, models, trusted: !!m.trusted, ...(bundleProto ? { bundleProto, bundleMaxTasks } : {}), ts: m.ts, seen: from ? Date.now() : Number(m.ts) || 0 }); // seen: phase2 L-26
       this.rawAsks.set(m.peerId, m);
       for (const p of this.asks.keys()) { if (this.asks.size <= this.maxBids) break; this.asks.delete(p); this.rawAsks.delete(p); } // R8-1 cap
     } else if (m.kind === "fill") {
@@ -288,9 +315,16 @@ export class MarketBook {
   }
   /** Asks for a tool (optionally only providers offering an exact model; per-model asks win). */
   asksFor(tool, { trustedOnly = false, model = null, includeStale = false } = {}) {
-    const all = [...this.asks.entries()]
-      .filter(([, a]) => (!trustedOnly || a.trusted) && a.ratios[tool] != null && (!model || ((a.models || {})[tool] || []).includes(model)))
-      .map(([peerId, a]) => ({ ...a, peerId, ratio: (model && a.ratios[`${tool}@${model}`]) ?? a.ratios[tool] }));
+    const all = tool === BUNDLE_TOOL
+      ? [...this.asks.entries()]
+          .filter(([, a]) => (!trustedOnly || a.trusted) && !!a.bundleProto)
+          .map(([peerId, a]) => {
+            const vals = Object.values(a.ratios || {}).filter((v) => typeof v === "number" && Number.isFinite(v));
+            return { ...a, peerId, ratio: vals.length ? Math.min(...vals) : 1 };
+          })
+      : [...this.asks.entries()]
+          .filter(([, a]) => (!trustedOnly || a.trusted) && a.ratios[tool] != null && (!model || ((a.models || {})[tool] || []).includes(model)))
+          .map(([peerId, a]) => ({ ...a, peerId, ratio: (model && a.ratios[`${tool}@${model}`]) ?? a.ratios[tool] }));
     if (includeStale) return all;
     // Phase2 L-26 (LAN test): asks of providers that went offline stay in the book for 10 min (and a new node gets them in the
     // starter's snapshot). Quotes priced off those dead, cheaper asks, so every default bid landed BELOW every live ask and came

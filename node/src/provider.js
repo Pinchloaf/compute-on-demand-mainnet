@@ -16,6 +16,7 @@ import { contracts, usd, units, specHash, JOB_STATUS, chainNow, capsMaskFrom, ca
 import { C, HW, BK, JOBS, H, S, ABUSE, PRIV, GM, MM, VU, loadPricing, hostRate, normalizeHostSpec, AdmissionGate } from "./shared.js";
 import { signOffer, verifyOfferSig, canonicalVoucherSig } from "./sig.js";
 import { MarketBook, reference, ceil6, chainFillVerifier, priceRef, publicArgs, stableKey } from "./market.js";
+import { BUNDLE_PROTO, BUNDLE_TOOL, maxBundleTasks, normalizeBundleTasks, bundleSpecHash, buildBundleResult, bundlePrimaryTool, capBitForBundle, capBitForJob, sumTaskPricesUnits } from "./bundle.js";
 import { judge, cappedTokens } from "./verify.js";
 import { JudgeWindow, applyTextWindow } from "./judge-window.js";
 import { isSequencerGrace } from "./dispute-adapter.js";
@@ -394,7 +395,7 @@ export class ProviderNode {
     const prices = Object.fromEntries(this.capsNow.runnable.map((t) => [t, { ...this.pricing.tools[t], askRatio: this.askRatio(t) }]));
     const base = { v: 1, peerId: this.p2p.peerId, wallet: this.address, chainId: this.cfg.chainId, escrow: this.cfg.escrow, name: this.name, ts: Date.now() };
     const att = this.attestationReport();
-    await this.p2p.publish(TOPICS.offers, await signOffer(this.signer, { ...base, kind: "offer", capabilities: this.capKeys, gpus: this.capsNow.gpus, tools: this.capsNow.runnable, models: this.capsNow.models, prices, hosting, encryption: this.encrypt ? SEAL.SEAL_ALG : null, attestation: att ? { type: att.type } : null, llmProto: "1.1", llmStream: true }));
+    await this.p2p.publish(TOPICS.offers, await signOffer(this.signer, { ...base, kind: "offer", capabilities: this.capKeys, gpus: this.capsNow.gpus, tools: this.capsNow.runnable, models: this.capsNow.models, prices, hosting, encryption: this.encrypt ? SEAL.SEAL_ALG : null, attestation: att ? { type: att.type } : null, llmProto: "1.1", llmStream: true, bundleProto: BUNDLE_PROTO, bundleMaxTasks: maxBundleTasks() }));
     await this.p2p.publish(TOPICS.avail, await signOffer(this.signer, { ...base, kind: "avail", busyJobs: this.running || 0, sessions: this.sessions.size, load: this.load() }));
     await this.publishAsk();
   }
@@ -612,7 +613,7 @@ export class ProviderNode {
       models[t] = this.capsNow.models[kind].map((m) => m.id);
       for (const id of models[t]) if (this.askRatios[`${t}@${id}`] != null) ratios[`${t}@${id}`] = this.askRatios[`${t}@${id}`];
     }
-    const m = await signOffer(this.signer, { v: 1, kind: "ask", peerId: this.p2p.peerId, wallet: this.address, chainId: this.cfg.chainId, ratios, models, trusted: await this.trusted(), ts: Date.now() });
+    const m = await signOffer(this.signer, { v: 1, kind: "ask", peerId: this.p2p.peerId, wallet: this.address, chainId: this.cfg.chainId, ratios, models, trusted: await this.trusted(), bundleProto: BUNDLE_PROTO, bundleMaxTasks: maxBundleTasks(), ts: Date.now() });
     this.book.ingest(m, this.p2p.peerId);
     await this.p2p.publish(TOPICS.market, m);
   }
@@ -649,13 +650,48 @@ export class ProviderNode {
     const prior = this.accepted.get(msg.bidId);
     if (prior && prior.until > Date.now() && (prior.peerId !== msg.peerId || prior.buyer !== msg.wallet.toLowerCase())) return dbg("bidId already taken by another buyer");
     if (msg.trustedOnly && !(await this.trusted())) return dbg("trusted-only bid, no deposit");
-    let ref, priceUsd, model = null, cappedMaxTokens = null, busyWhy = null, declineReason = "busy";
+    let ref, priceUsd, model = null, bundleModels = null, cappedMaxTokens = null, busyWhy = null, declineReason = "busy";
     try {
       if (msg.tool === "host") {
         if (!H.localHosting(this.workerEnv)) return;
         ref = reference(this.pricing, "host", msg.args);
         if (this.hosting.localFits(ref.args)) return;
         priceUsd = Math.ceil(hostRate(ref.args, this.pricing.hosting).perMinuteMicro * this.hostAskRatio) / 1e6;
+      } else if (msg.tool === BUNDLE_TOOL) {
+        const pol = this.policy();
+        ref = priceRef(this.pricing, BUNDLE_TOOL, msg.price);
+        if (ref.pub.tasks.length > maxBundleTasks()) return dbg("bundle exceeds max tasks");
+        const uniqueTools = [...new Set(ref.pub.tasks.map((t) => t.tool))];
+        for (const ut of uniqueTools) {
+          if (!pol.allowedJobTypes.includes(ut) || !this.capsNow.runnable.includes(ut)) return dbg(`bundle tool ${ut} not allowed / not runnable here`);
+        }
+        const primary = bundlePrimaryTool(ref.pub.tasks);
+        const why = this.gate.check(primary, this.heldCount());
+        if (why && /^daily (job|GPU-minutes) limit/.test(why)) declineReason = "daily_limit";
+        else if (why && !/busy/.test(why)) return dbg(`policy: ${why}`);
+        else if (why) declineReason = "busy";
+        busyWhy = why;
+        if (uniqueTools.includes("llm_chat")) {
+          const ch = await BK.clusterHealth(this.capsNow.config);
+          if (ch && !ch.ok) return dbg(`cluster unhealthy: ${ch.reason}`);
+        }
+        const pinnedTasks = [];
+        const taskPrices = [];
+        bundleModels = [];
+        for (const item of ref.pub.tasks) {
+          let tRef = priceRef(this.pricing, item.tool, item.price);
+          let tModel = null;
+          if (modelKind(item.tool)) {
+            tModel = this.modelFor(item.tool, tRef.pub, msg.want);
+            if (!tModel) { this.stats.declinedModel += 1; return dbg(`bundle: no matching model for ${item.tool}`); }
+            tRef = priceRef(this.pricing, item.tool, { ...tRef.pub, model: tModel.id });
+          }
+          bundleModels.push(tModel ? tModel.id : null);
+          pinnedTasks.push({ tool: item.tool, price: tRef.pub });
+          taskPrices.push(ceil6(tRef.refUsd * this.askRatio(item.tool, tModel && tModel.id)));
+        }
+        ref = { ...ref, pub: { v: 1, tasks: pinnedTasks } };
+        priceUsd = sumTaskPricesUnits(taskPrices, { mode: "ceil6" }).totalUsd;
       } else {
         const pol = this.policy();
         if (!pol.allowedJobTypes.includes(msg.tool) || !this.capsNow.runnable.includes(msg.tool)) return dbg(`${msg.tool} not allowed / not runnable here`);
@@ -793,7 +829,7 @@ export class ProviderNode {
       return dbg("job key table full");
     }
     const att = msg.tool !== "host" ? this.attestationReport() : null;
-    const acc = await signOffer(this.signer, { v: 1, kind: "accept", bidId: msg.bidId, peerId: this.p2p.peerId, wallet: this.address, chainId: this.cfg.chainId, priceUsd, ...(msg.tool === "host" ? { specHash: ref.specHash } : { price: pub }), model, ...(cappedMaxTokens != null ? { cappedMaxTokens } : {}), ...(jobKey ? { jobKey } : {}), ...(att ? { attestation: att } : {}), llmProto: "1.1", llmStream: true, addrs: this.p2p.addrs(), ts: Date.now() });
+    const acc = await signOffer(this.signer, { v: 1, kind: "accept", bidId: msg.bidId, peerId: this.p2p.peerId, wallet: this.address, chainId: this.cfg.chainId, priceUsd, ...(msg.tool === "host" ? { specHash: ref.specHash } : { price: pub }), model, ...(bundleModels ? { bundleModels, bundleProto: BUNDLE_PROTO } : {}), ...(cappedMaxTokens != null ? { cappedMaxTokens } : {}), ...(jobKey ? { jobKey } : {}), ...(att ? { attestation: att } : {}), llmProto: "1.1", llmStream: true, addrs: this.p2p.addrs(), ts: Date.now() });
     await this.p2p.request(msg.peerId, PROTO.market, acc, { timeoutMs: 10000, addrs: this.bidAddrs(msg) }).catch((e) => this.diskFull(e) || this.log(`[${this.name}] accept not delivered to ${String(msg.peerId).slice(-6)} (${Array.isArray(msg.addrs) ? msg.addrs.length : 0} addrs in the bid${process.env.COD_DEBUG_BIDS && Array.isArray(msg.addrs) ? ": " + msg.addrs.slice(0, 8).map((a) => String(a).replace(/\/p2p\/.*/, "")).join(" ") : ""}): ${e.name || "Error"}: ${e.message}${e.cause && e.cause.message ? " (" + e.cause.message + ")" : ""}`));
   }
   /** reputation.buyers(wallet), cached for a minute (a buyer bidding repeatedly costs one RPC call). */
@@ -889,6 +925,27 @@ export class ProviderNode {
     if (!this.quoteLimit.take("p:" + from, 10, 1) || !this.quoteLimit.take("*", 100, 20)) throw Object.assign(new Error("too many quotes: slow down"), { code: "busy" });
     const tool = String(req.tool || "");
     const pol = this.policy();
+    if (tool === BUNDLE_TOOL) {
+      const ref = priceRef(this.pricing, BUNDLE_TOOL, req.price);
+      if (ref.pub.tasks.length > maxBundleTasks()) throw Object.assign(new Error("bundle exceeds max tasks"), { code: "bundle_too_large" });
+      const pinnedTasks = [], taskPrices = [], bundleModels = [];
+      for (const item of ref.pub.tasks) {
+        if (!pol.allowedJobTypes.includes(item.tool) || !this.capsNow.runnable.includes(item.tool)) throw Object.assign(new Error(`${item.tool} is not offered by this worker`), { code: "not_offered" });
+        let tRef = priceRef(this.pricing, item.tool, item.price);
+        let tModel = null;
+        if (modelKind(item.tool)) {
+          tModel = this.modelFor(item.tool, tRef.pub, req.want && typeof req.want === "object" ? req.want : {});
+          if (!tModel) throw Object.assign(new Error(`${item.tool}: model ${tRef.pub.model || "(any)"} is not offered by this worker`), { code: "not_offered" });
+          tRef = priceRef(this.pricing, item.tool, { ...tRef.pub, model: tModel.id });
+        }
+        bundleModels.push(tModel ? tModel.id : null);
+        pinnedTasks.push({ tool: item.tool, price: tRef.pub });
+        taskPrices.push(ceil6(tRef.refUsd * this.askRatio(item.tool, tModel && tModel.id)));
+      }
+      const priceUsd = sumTaskPricesUnits(taskPrices, { mode: "ceil6" }).totalUsd;
+      const att = this.attestationReport();
+      return { tool, price: { v: 1, tasks: pinnedTasks }, model: null, bundleModels, bundleProto: BUNDLE_PROTO, priceUsd, referenceUsd: ref.refUsd, askRatio: ref.refUsd > 0 ? ceil6(priceUsd / ref.refUsd) : 1, priceUnits: units(priceUsd).toString(), wallet: this.address, deadlineSec: 600, jobKey: this.jobKeys.issue({ peerId: from, cls: "quote" }), ...(att ? { attestation: att } : {}), llmProto: "1.1", llmStream: true, tip: this.tipInfo() };
+    }
     if (!pol.allowedJobTypes.includes(tool) || !this.capsNow.runnable.includes(tool)) throw Object.assign(new Error(`${tool} is not offered by this worker`), { code: "not_offered" });
     let ref = priceRef(this.pricing, tool, req.price);
     let model = null;
@@ -948,6 +1005,27 @@ export class ProviderNode {
 
   quoteFor(tool, args) {
     const pol = this.policy();
+    if (tool === BUNDLE_TOOL) {
+      const tasks = normalizeBundleTasks(args && args.tasks, this.pricing, { maxTasks: maxBundleTasks() });
+      const normTasks = [], taskPrices = [], taskRefs = [], bundleModels = [];
+      for (const t of tasks) {
+        if (!pol.allowedJobTypes.includes(t.tool) || !this.capsNow.runnable.includes(t.tool)) throw Object.assign(new Error(`${t.tool} is not offered by this worker`), { code: "not_offered" });
+        let tRef = reference(this.pricing, t.tool, t.args);
+        let tModel = null;
+        if (modelKind(t.tool)) {
+          tModel = this.modelFor(t.tool, tRef.args, {});
+          if (!tModel) throw Object.assign(new Error(`${t.tool}: model ${tRef.args.model || "(any)"} is not offered by this worker`), { code: "not_offered" });
+          tRef = reference(this.pricing, t.tool, { ...tRef.args, model: tModel.id });
+        }
+        normTasks.push({ tool: t.tool, args: tRef.args });
+        bundleModels.push(tModel ? tModel.id : null);
+        taskRefs.push(tRef.refUsd);
+        taskPrices.push(ceil6(tRef.refUsd * this.askRatio(t.tool, tModel && tModel.id)));
+      }
+      const priceUsd = sumTaskPricesUnits(taskPrices, { mode: "ceil6" }).totalUsd;
+      const referenceUsd = sumTaskPricesUnits(taskRefs, { mode: "round6" }).totalUsd;
+      return { tool, args: { v: 1, tasks: normTasks }, model: null, bundleModels, bundleProto: BUNDLE_PROTO, capBit: capBitForBundle(normTasks), priceUsd, referenceUsd, askRatio: referenceUsd > 0 ? ceil6(priceUsd / referenceUsd) : 1, priceUnits: units(priceUsd).toString(), wallet: this.address, specHash: bundleSpecHash(normTasks), deadlineSec: 600, llmProto: "1.1", llmStream: true, tip: this.tipInfo() };
+    }
     if (!pol.allowedJobTypes.includes(tool) || !this.capsNow.runnable.includes(tool)) throw Object.assign(new Error(`${tool} is not offered by this worker`), { code: "not_offered" });
     let ref = reference(this.pricing, tool, args);
     let model = null;
@@ -1065,7 +1143,8 @@ export class ProviderNode {
         throw Object.assign(new Error("bad reserve request: " + e.message), { code: "forbidden" });
       }
     }
-    if (!this.capsNow.runnable.includes(tool)) throw Object.assign(new Error(`not accepting: ${tool} is not offered by this worker`), { code: "policy" });
+    if (tool !== BUNDLE_TOOL && !this.capsNow.runnable.includes(tool)) throw Object.assign(new Error(`not accepting: ${tool} is not offered by this worker`), { code: "policy" });
+    if (tool === BUNDLE_TOOL && !this.capsNow.runnable.length) throw Object.assign(new Error("not accepting: no runnable tools on this worker"), { code: "policy" });
     if (tool !== "host" && wallet) {
       const amount = bid ? units(bid.priceUsd) : (req.priceUsd != null && Number.isFinite(Number(req.priceUsd)) && Number(req.priceUsd) > 0 ? units(req.priceUsd) : null);
       if (amount != null) {
@@ -1167,7 +1246,7 @@ export class ProviderNode {
     if (j.provider.toLowerCase() !== this.address.toLowerCase()) throw new Error("escrow job is not for this provider");
     if (JOB_STATUS[Number(j.status)] !== "Funded") throw new Error("escrow job is not funded");
     if (j.specHash !== q.specHash) throw new Error("escrow specHash does not match the request");
-    if (Number(j.capBit) !== capBitForTool(q.tool)) throw new Error("escrow capability class does not match the tool (it selects dispute verifiers)");
+    if (Number(j.capBit) !== capBitForJob(q.tool, q.args)) throw new Error("escrow capability class does not match the tool (it selects dispute verifiers)");
     this.noteFundedBuyer(j.buyer); // a real, funded escrow from this buyer: own accept budget from now on (R1-5)
     const agreed = this.acceptedPrice(req.bidId, stableKey(publicArgs(q.tool, q.args)), j.buyer) ?? q.priceUsd; // market fill price, else my ask
     if (j.amount < units(agreed)) throw new Error(`escrow amount below the agreed price ($${usd(j.amount)} < $${agreed})`);
@@ -1189,7 +1268,7 @@ export class ProviderNode {
     let slot;
     try {
       // other holds count as busy; ours is consumed in the same tick the slot is taken (else a parallel run sees it twice: hold + running)
-      slot = await this.gate.admit(q.tool, () => this.heldCount(hkey), { onTake: () => this.holds && this.holds.delete(hkey) });
+      slot = await this.gate.admit(q.tool === BUNDLE_TOOL ? bundlePrimaryTool(q.args.tasks) : q.tool, () => this.heldCount(hkey), { onTake: () => this.holds && this.holds.delete(hkey) });
     } catch (e) {
       // Funded-run-after-hold race: if gaming mode paused between hold and funded run, refund the buyer at once.
       if (/gaming mode/i.test(String(e && e.message))) this.refundUnrun(id, e);
@@ -1282,8 +1361,16 @@ export class ProviderNode {
   }
   async execJob(id, req, q, ctx = {}) {
     req = { ...req, jobId: id };
-    const f = await this.filter({ tool: q.tool, args: q.args });
-    if (f && f.ok === false) throw new Error("content policy: " + (f.reason || "blocked"));
+    if (q.tool === BUNDLE_TOOL) {
+      for (let i = 0; i < q.args.tasks.length; i++) {
+        const t = q.args.tasks[i];
+        const ft = await this.filter({ tool: t.tool, args: t.args });
+        if (ft && ft.ok === false) throw new Error(`content policy (task #${i}): ${ft.reason || "blocked"}`);
+      }
+    } else {
+      const f = await this.filter({ tool: q.tool, args: q.args });
+      if (f && f.ok === false) throw new Error("content policy: " + (f.reason || "blocked"));
+    }
     this.running = (this.running || 0) + 1;
     if (this.gaming) this.gaming.noteJobActivity();
     let result;
@@ -1314,7 +1401,23 @@ export class ProviderNode {
           ctx.streamIo.send({ type: "delta", seq, delta });
         }
       } : null;
-      result = await JOBS.runJob({ id: String(req.jobId), tool: q.tool, args: runArgs, ...(timeLimitSec ? { timeLimitSec } : {}) }, { config: this.capsNow.config, caps: { backends }, policy: this.policy(), perf: { ...this.perf, ...this.decodePerf }, promptPerf: { ...(this.promptPerf || {}) }, onDelta });
+      if (q.tool === BUNDLE_TOOL) {
+        const taskResults = [];
+        for (let i = 0; i < q.args.tasks.length; i++) {
+          const t = q.args.tasks[i];
+          let taskLimitSec = timeLimitSec;
+          if (deadlineChain) {
+            const rem = deadlineChain - (await chainNow(this.chain));
+            if (rem <= 15) throw Object.assign(new Error(`bundle deadline exceeded before task #${i} (${t.tool})`), { code: "timeout" });
+            taskLimitSec = BK.jobTimeLimitSec(this.capsNow.config, rem, { tool: t.tool });
+          }
+          const tr = await JOBS.runJob({ id: `${req.jobId}:${i}`, tool: t.tool, args: t.args, ...(taskLimitSec ? { timeLimitSec: taskLimitSec } : {}) }, { config: this.capsNow.config, caps: { backends }, policy: this.policy(), perf: { ...this.perf, ...this.decodePerf }, promptPerf: { ...(this.promptPerf || {}) } });
+          taskResults.push(tr);
+        }
+        result = buildBundleResult(q.specHash, taskResults);
+      } else {
+        result = await JOBS.runJob({ id: String(req.jobId), tool: q.tool, args: runArgs, ...(timeLimitSec ? { timeLimitSec } : {}) }, { config: this.capsNow.config, caps: { backends }, policy: this.policy(), perf: { ...this.perf, ...this.decodePerf }, promptPerf: { ...(this.promptPerf || {}) }, onDelta });
+      }
     } finally {
       this.running -= 1;
       if (this.gaming) this.gaming.noteJobActivity();
@@ -1879,8 +1982,9 @@ export class ProviderNode {
       verifyDeadline = Number(c.verifyDeadline || 0);
     }
     const pending = appeal ? this.appealPending : this.verifyPending;
-    const matches = (ev) => ev && ev.tool && specHash({ tool: ev.tool, args: ev.args }) === j.specHash && ev.result !== undefined && ethers.keccak256(ethers.toUtf8Bytes(JSON.stringify(ev.result))) === j.resultHash;
-    const specOk = (ev) => ev && ev.tool && specHash({ tool: ev.tool, args: ev.args }) === j.specHash;
+    const evSpecHash = (ev) => (ev.tool === BUNDLE_TOOL ? bundleSpecHash(ev.args && ev.args.tasks) : specHash({ tool: ev.tool, args: ev.args }));
+    const matches = (ev) => ev && ev.tool && evSpecHash(ev) === j.specHash && ev.result !== undefined && ethers.keccak256(ethers.toUtf8Bytes(JSON.stringify(ev.result))) === j.resultHash;
+    const specOk = (ev) => ev && ev.tool && evSpecHash(ev) === j.specHash;
     const held = this.evidence.get(id);
     const list = held instanceof Map ? [...held.values()] : held ? [held] : [];
     // SWEEP-N3: the buyer holds the result only if ITS evidence carries it; otherwise the provider's reveal must carry a
@@ -1917,8 +2021,18 @@ export class ProviderNode {
     const cap = ev ? cappedTokens(spec.tool, spec.args, ev.result) : 0;
     const runArgs = cap ? { ...spec.args, max_tokens: cap } : spec.args;
     try {
-      slot = await this.gate.admit(spec.tool); // owner limits apply to dispute re-runs too (missed draws are reassigned, not penalized)
-      mine = await JOBS.runJob({ id: "verify-" + id, tool: spec.tool, args: runArgs }, { config: this.capsNow.config, caps: { backends: await BK.probeAll(this.capsNow.config) }, policy: this.policy() });
+      slot = await this.gate.admit(spec.tool === BUNDLE_TOOL ? bundlePrimaryTool(spec.args.tasks) : spec.tool); // owner limits apply to dispute re-runs too
+      if (spec.tool === BUNDLE_TOOL) {
+        const backendsV = await BK.probeAll(this.capsNow.config);
+        const mineResults = [];
+        for (let i = 0; i < spec.args.tasks.length; i++) {
+          const t = spec.args.tasks[i];
+          mineResults.push(await JOBS.runJob({ id: `verify-${id}:${i}`, tool: t.tool, args: t.args }, { config: this.capsNow.config, caps: { backends: backendsV }, policy: this.policy() }));
+        }
+        mine = buildBundleResult(bundleSpecHash(spec.args.tasks), mineResults);
+      } else {
+        mine = await JOBS.runJob({ id: "verify-" + id, tool: spec.tool, args: runArgs }, { config: this.capsNow.config, caps: { backends: await BK.probeAll(this.capsNow.config) }, policy: this.policy() });
+      }
     } catch (e) {
       this.log(`[${this.name}] cannot re-run job #${id}: ${e.message}`);
       return null;

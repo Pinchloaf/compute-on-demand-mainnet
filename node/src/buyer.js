@@ -11,6 +11,8 @@ import { cleanOffer } from "./offer-shape.js";
 import { peerIdFromBytes, jobRoot } from "./provider.js";
 import { S, loadPricing } from "./shared.js";
 import { MarketBook, reference, newBidId, fetchMarketSnapshot, chainFillVerifier, publicArgs, stableKey, askFreshMsFor } from "./market.js";
+import { BUNDLE_TOOL, normalizeBundleTasks, bundleSpecHash, verifyBundleEnvelope, capBitForJob, evaluateBundleEconomics, recheckOrRefillBundle, maxBundleTasks, MAX_BUNDLE_JOB_USD } from "./bundle.js";
+import { commitCost, gasCostCheckEnabled } from "./gas-cost.js";
 import { GasRouter } from "./gas.js";
 import { gpuClaimCheck, modelKind, normalizeWant, unmet, slug } from "./models.js";
 import { QualityBook, QualityPrefs, rankAccepts, rankFactor } from "./quality.js";
@@ -515,9 +517,17 @@ export class Buyer {
    * The provider only saw the bid's public parameters, so it signs those back (acc.price) instead of a spec
    * hash; we pin the full job locally and require that the provider priced exactly its public projection.
    */
-  pinned(tool, ref, model, { price: priceClaimed = null, specHash: specHashClaimed = null } = {}, want) {
+  pinned(tool, ref, model, { price: priceClaimed = null, specHash: specHashClaimed = null, bundleModels = null } = {}, want) {
     // a direct quote (the provider saw the full args) names the spec hash; a market accept names the public price params
     const same = (pin) => (priceClaimed && typeof priceClaimed === "object" && tool !== "host" ? stableKey(priceClaimed) === stableKey(publicArgs(tool, pin.args)) : !!specHashClaimed && specHashClaimed === pin.specHash);
+    if (tool === BUNDLE_TOOL) {
+      let curRef = ref;
+      if (Array.isArray(bundleModels) && Array.isArray(ref.args?.tasks) && bundleModels.length === ref.args.tasks.length) {
+        const tasksPinned = ref.args.tasks.map((t, i) => (bundleModels[i] ? { tool: t.tool, args: { ...t.args, model: bundleModels[i] } } : t));
+        curRef = reference(this.pricing, BUNDLE_TOOL, { v: 1, tasks: tasksPinned });
+      }
+      return same(curRef) ? { args: curRef.args, specHash: curRef.specHash, refUsd: curRef.refUsd, model: null, bundleModels: bundleModels || null } : null;
+    }
     if (!modelKind(tool)) return same(ref) ? { args: ref.args, specHash: ref.specHash, refUsd: ref.refUsd, model: null } : null;
     if (!model || typeof model.id !== "string" || unmet(model, { ...want, ...(ref.args.model ? { model: ref.args.model } : {}) })) return null;
     const pin = reference(this.pricing, tool, { ...ref.args, model: model.id });
@@ -579,7 +589,7 @@ export class Buyer {
         excluded.push({ peerId: a.peerId, wallet: a.wallet, reason: "excluded (failed earlier for this piece)" });
         continue;
       }
-      const pin = this.pinned(tool, ref, a.model, { price: a.price, specHash: a.specHash }, want); // exact model pinned in the spec + meets our constraint
+      const pin = this.pinned(tool, ref, a.model, { price: a.price, specHash: a.specHash, bundleModels: a.bundleModels }, want); // exact model pinned in the spec + meets our constraint
       if (!pin || !validPrice(a.priceUsd) || !(a.priceUsd <= max) || a.wallet.toLowerCase() === this.signer.address.toLowerCase()) continue;
       const wasKnown = known(a);
       const cool = this.providerCooldown(a.wallet, a.peerId);
@@ -665,7 +675,7 @@ export class Buyer {
     const free = chain.wallet && this.c.registry && this.c.registry.freeStake ? await this.c.registry.freeStake(chain.wallet).catch(() => null) : null;
     if ((free ?? BigInt(chain.stake)) < need) return false;
     if (!tool || !chain.wallet) return true;
-    const ok = await this.c.escrow.verifierAvailable(capBitForTool(tool), this.signer.address, chain.wallet).catch((e) => (/verifierAvailable|no matching|could not decode|missing revert/i.test(String(e && e.message)) ? null : false));
+    const ok = await this.c.escrow.verifierAvailable(capBitForJob(tool, null), this.signer.address, chain.wallet).catch((e) => (/verifierAvailable|no matching|could not decode|missing revert/i.test(String(e && e.message)) ? null : false));
     return ok !== false; // null: escrow deployed before the view existed
   }
   async closeBid(bidId, reason) {
@@ -843,6 +853,117 @@ export class Buyer {
    * the original job follows the normal rules (Committed, then paid at release or finalize, or challenged): the buyer
    * can then have paid for both jobs. Only jobs still Funded with nothing committed are retried.
    */
+  /** Live/known providers advertising bundle capability (bundleProto). */
+  bundleCapableProviders() {
+    const out = new Map();
+    for (const [peerId, o] of (this.offers || new Map())) {
+      if (o && o.bundleProto) out.set(peerId, { peerId, wallet: o.wallet, bundleProto: o.bundleProto, bundleMaxTasks: o.bundleMaxTasks || maxBundleTasks() });
+    }
+    for (const [peerId, a] of (this.book?.asks || new Map())) {
+      if (a && a.bundleProto && !out.has(peerId)) out.set(peerId, { peerId, wallet: a.wallet, bundleProto: a.bundleProto, bundleMaxTasks: a.bundleMaxTasks || maxBundleTasks() });
+    }
+    return [...out.values()].filter((p) => !this.providerCooldown(p.wallet, p.peerId));
+  }
+  /**
+   * Run multiple small tasks as ONE escrowed bundle job (all-or-nothing payout, one commit gas).
+   * - Checks bundle economics against commit gas (and refills from opts.reserveTasks if provided).
+   * - Uses runJob("bundle", ...) so providerHasGas, cooldown, and automatic requeue on task failure/expiry apply.
+   * - Falls back to per-piece BatchRunner (opts.batchRunner) when no bundle-capable provider is available.
+   */
+  async runBundle(tasks, opts = {}) {
+    const {
+      maxPriceUsd = null,
+      fallback = true,
+      batchRunner = null,
+      reserveTasks = [],
+      commitCost: commitCostOpt = null,
+      maxTasks = maxBundleTasks(),
+      maxJobUsd = MAX_BUNDLE_JOB_USD,
+      checkOffers = true,
+      waitMs = 20000,
+      ...jobOpts
+    } = opts;
+    let normTasks = normalizeBundleTasks(tasks, this.pricing, { maxTasks });
+    const normReserve = Array.isArray(reserveTasks) && reserveTasks.length
+      ? normalizeBundleTasks(reserveTasks, this.pricing, { maxTasks })
+      : [];
+
+    // Estimate commit gas cost when gas-cost checks apply (or caller passed an explicit commitCost)
+    let cost = commitCostOpt;
+    if (!cost && this.gas && gasCostCheckEnabled(this.cfg)) {
+      cost = await commitCost(this.gas).catch(() => null);
+    }
+
+    // Price each task individually (6-decimal rounding) and check net-of-gas / refill if needed
+    const priceTask = (t) => reference(this.pricing, t.tool, t.args).refUsd;
+    const pricedBundle = normTasks.map((t) => ({ ...t, priceUsd: priceTask(t) }));
+    const pricedReserve = normReserve.map((t) => ({ ...t, priceUsd: priceTask(t) }));
+    const check = recheckOrRefillBundle(pricedBundle, pricedReserve, { commitCost: cost, maxTasks, maxJobUsd });
+    if (check.status === "rejected") {
+      return {
+        status: "rejected",
+        mode: "bundle",
+        reason: check.reason,
+        economics: check.economics,
+        lockedUsd: 0,
+        note: check.reason === "below_gas_cost"
+          ? "Bundle net payout after the 2% tip is below estimated commit gas; add more tasks or raise task prices."
+          : `Bundle rejected: ${check.reason}`,
+      };
+    }
+    normTasks = check.tasks.map(({ tool, args }) => ({ tool, args }));
+    const expectedSpecHash = bundleSpecHash(normTasks);
+    const budget = maxPriceUsd != null ? Number(maxPriceUsd) : check.economics.grossUsd;
+
+    const runFallback = async (why) => {
+      if (!fallback || !batchRunner) {
+        return { status: "unfilled", mode: "bundle", reason: why, lockedUsd: 0, economics: check.economics };
+      }
+      const st = batchRunner.start({
+        pieces: normTasks.map((t) => ({ tool: t.tool, args: t.args })),
+        budget_usd: Math.max(budget, check.economics.grossUsd * 1.25),
+        trusted_only: jobOpts.trustedOnly,
+        disputable: jobOpts.disputable,
+        deadline_sec: jobOpts.deadlineSec,
+        release: jobOpts.release,
+      });
+      if (waitMs > 0) await batchRunner.wait(st.batchId, waitMs);
+      const rec = batchRunner.get(st.batchId);
+      return { status: "fallback", mode: "batch", fallbackReason: why, batchId: st.batchId, batch: rec, economics: check.economics };
+    };
+
+    // If we already know the network's offers/asks and none support bundles, fall back immediately
+    const hasKnownPeers = ((this.offers && this.offers.size > 0) || (this.book && this.book.asks && this.book.asks.size > 0));
+    if (checkOffers && !jobOpts.peer && hasKnownPeers && this.bundleCapableProviders().length === 0) {
+      return runFallback("no_bundle_providers");
+    }
+
+    const res = await this.runJob(BUNDLE_TOOL, { v: 1, tasks: normTasks }, {
+      ...jobOpts,
+      ...(maxPriceUsd != null ? { maxPriceUsd } : {}),
+    });
+
+    if (res && res.status === "unfilled" && res.reason !== "below_gas_cost") {
+      return runFallback(res.reason || "unfilled");
+    }
+    if (!res || !res.result) return { ...res, mode: "bundle", economics: check.economics };
+
+    const env = verifyBundleEnvelope(expectedSpecHash, normTasks.length, res.result);
+    if (!env.ok) {
+      throw Object.assign(new Error(`bundle result verification failed: ${env.reason}`), { code: "bad_bundle_result", jobId: res.jobId });
+    }
+    return {
+      ...res,
+      mode: "bundle",
+      specHash: expectedSpecHash,
+      taskCount: normTasks.length,
+      results: res.result.results,
+      digest: res.result.digest,
+      refilled: check.refilled,
+      economics: check.economics,
+    };
+  }
+
   /** Check whether a provider wallet has enough ETH to commit a result on-chain (cached 60s; fails open on RPC error or stub chains). */
   async providerHasGas(wallet) {
     if (!wallet || process.env.COD_CHECK_PROVIDER_GAS === "0") return true;
@@ -1120,9 +1241,10 @@ export class Buyer {
           continue;
         }
       }
-      const pin = this.pinned(tool, ref, q.model, sealedQuote ? { price: q.price } : { specHash: q.specHash }, want); // same job (only the model pinned) + constraint met
+      const pin = this.pinned(tool, ref, q.model, sealedQuote ? { price: q.price, bundleModels: q.bundleModels } : { specHash: q.specHash, bundleModels: q.bundleModels }, want); // same job (only the model pinned) + constraint met
       if (sealedQuote && pin) q = { ...q, args: pin.args, specHash: pin.specHash }; // we pinned the full job locally; the provider only saw the public fields
-      if (!pin || q.tool !== tool || q.specHash !== specHash({ tool: q.tool, args: q.args })) {
+      const expectedHash = q.tool === BUNDLE_TOOL ? bundleSpecHash(q.args.tasks) : specHash({ tool: q.tool, args: q.args });
+      if (!pin || q.tool !== tool || q.specHash !== expectedHash) {
         errors.push(`${p.peerId.slice(-6)}: quote does not match the request${modelKind(tool) ? " / model constraint" : ""}`);
         continue;
       }
@@ -1207,7 +1329,7 @@ export class Buyer {
       // L-25: start from max(chain, wall clock); never more than JOB_DEADLINE_MAX_SEC past chain time (funds back within the hour)
       now = Math.min(deadlineBase(chainTs) + deadlineSec, chainTs + JOB_DEADLINE_MAX_SEC) - deadlineSec;
       // audit #3: a buyer that asked for dispute protection signs requireDisputable; the escrow reverts instead of downgrading
-      jobReq = { provider: q.wallet, amount, deadline: now + deadlineSec, specHash: q.specHash, capBit: capBitForTool(q.tool), requireDisputable: !!disputable, maxRelayFee: relayMax };
+      jobReq = { provider: q.wallet, amount, deadline: now + deadlineSec, specHash: q.specHash, capBit: capBitForJob(q.tool, q.args), requireDisputable: !!disputable, maxRelayFee: relayMax };
       tx = await this.gas.createJob(jobReq).catch(async (e) => {
       const why = await this.c.escrow.createJob.staticCall(jobReq.provider, jobReq.amount, jobReq.deadline, jobReq.specHash, jobReq.capBit, jobReq.requireDisputable).then(() => "simulates fine now").catch((x) => x.shortMessage || x.reason || x.message);
       if (/would not be disputable/.test(String(why))) throw Object.assign(new Error(`escrow refused: the job would not be disputable now (provider deposit or verifier pool short); nothing was locked`), { code: "not_disputable", cause: e });

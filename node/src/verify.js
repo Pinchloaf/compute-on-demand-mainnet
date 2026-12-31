@@ -7,6 +7,7 @@
 // model/prompt/seed), not "is it bit-identical" (GPUs and samplers are not deterministic).
 import zlib from "node:zlib";
 import { canonical } from "./chain.js";
+import { BUNDLE_TOOL, bundleSpecHash, verifyBundleEnvelope } from "./bundle.js";
 
 export const THRESHOLDS = { imageHammingMax: 10, imageColorMax: 24, imageSsimMin: 0.6, imageDetailMin: 0.7, imageDetailMax: 1.43, imageAlphaMax: 24, imageAlphaSsimMin: 0.6, textCosineMin: 0.5, textContentF1Min: 0.5, textContentF1MinShort: 0.66, textLengthRatioMin: 0.5, textLengthRatioMax: 2, textLengthRatioFrom: 80 };
 // H3 (t245u): trigram cosine alone matched any fluent English: a generic filler answer scored 0.50-0.54 against a real one
@@ -250,6 +251,22 @@ function canonicalToolCalls(tc) {
   });
 }
 export function judge(tool, args, provided, mine, th = THRESHOLDS) {
+  if (tool === BUNDLE_TOOL) {
+    const tasks = Array.isArray(args && args.tasks) ? args.tasks : [];
+    const sh = bundleSpecHash(tasks);
+    const env = verifyBundleEnvelope(sh, tasks.length, provided);
+    if (!env.ok) return { providerCorrect: false, verifiable: true, method: "bundle-envelope", detail: env.reason };
+    const mineResults = Array.isArray(mine && mine.results) ? mine.results : [];
+    if (mineResults.length !== tasks.length) return { providerCorrect: false, verifiable: false, method: "bundle-rerun", detail: "verifier re-run task count mismatch" };
+    const perTask = [];
+    for (let i = 0; i < tasks.length; i++) {
+      const v = judge(tasks[i].tool, tasks[i].args, provided.results[i], mineResults[i], th);
+      perTask.push({ index: i, tool: tasks[i].tool, ...v });
+      if (v.verifiable === false) return { providerCorrect: false, verifiable: false, method: "bundle", failedIndex: i, detail: `task #${i} (${tasks[i].tool}) not verifiable: ${v.detail}`, perTask };
+      if (!v.providerCorrect) return { providerCorrect: false, verifiable: true, method: "bundle", failedIndex: i, detail: `task #${i} (${tasks[i].tool}) failed verification: ${v.detail}`, perTask };
+    }
+    return { providerCorrect: true, verifiable: true, method: "bundle", detail: `all ${tasks.length} tasks verified`, perTask };
+  }
   if (!provided || typeof provided !== "object") return { providerCorrect: false, method: "missing", detail: "no result" };
   // The model is pinned in the job args (part of the on-chain specHash): a result labelled with a
   // different model is wrong outright; a mislabelled swap is caught by the comparison below.

@@ -187,8 +187,8 @@ export function neutralizeImages(v, count = { n: 0 }) {
 
 // ------------------------------------------------------------------ the gate
 // A12-03: include all state-changing, session, seller, wallet, and batch control tools under L-01 taint gating.
-const TAINT_GATED = new Set(["run_job", "run_batch", "host_session_start", "host_session_exec", "host_session_stop", "challenge_job", "rate_job", "quality_prefs", "set_ask", "seller_set_price", "seller_start", "seller_stop", "seller_pause", "seller_resume", "enable_hosting", "disable_hosting", "start_earning", "worker_start", "set_spend_caps", "withdraw", "seller_withdraw", "batch_cancel", "wallet_create", "verifier_timeout", "job_refund"]);
-const SCANNED = { run_job: (a) => ({ args: a.args }), run_batch: (a) => ({ pieces: a.pieces }), host_session_exec: (a) => ({ argv: a.argv, command: a.command, stdin: a.stdin }), host_session_start: (a) => ({ env: a.env, command: a.command }), get_quote: (a) => ({ args: a.args }) };
+const TAINT_GATED = new Set(["run_job", "run_batch", "run_bundle", "host_session_start", "host_session_exec", "host_session_stop", "challenge_job", "rate_job", "quality_prefs", "set_ask", "seller_set_price", "seller_start", "seller_stop", "seller_pause", "seller_resume", "enable_hosting", "disable_hosting", "start_earning", "worker_start", "set_spend_caps", "withdraw", "seller_withdraw", "batch_cancel", "wallet_create", "verifier_timeout", "job_refund"]);
+const SCANNED = { run_job: (a) => ({ args: a.args }), run_batch: (a) => ({ pieces: a.pieces }), run_bundle: (a) => ({ tasks: a.tasks, reserve_tasks: a.reserve_tasks }), host_session_exec: (a) => ({ argv: a.argv, command: a.command, stdin: a.stdin }), host_session_start: (a) => ({ env: a.env, command: a.command }), get_quote: (a) => ({ args: a.args }) };
 
 export class AgentGate {
   /**
@@ -333,6 +333,7 @@ export class AgentGate {
       return NaN;
     }
     if (name === "run_batch") return a.budget_usd != null ? num(a.budget_usd, NaN) : 0; // no budget: run_batch refuses it
+    if (name === "run_bundle") return a.max_price_usd != null ? num(a.max_price_usd, NaN) : 0;
     if (name === "host_session_start") {
       const mins = num(a.minutes, 60);
       if (a.max_usd_per_minute == null) {

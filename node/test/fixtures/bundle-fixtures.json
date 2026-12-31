@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "note": "Drop-in offline test fixtures for bundled one-escrow jobs (mrbuho / community fixtures). Append cases here; node/test/bundled-jobs.test.js runs them automatically with no chain or mainnet spend.",
+  "cases": [
+    {
+      "name": "mrbuho-example-5-tasks-clears-2c-gas",
+      "kind": "economics",
+      "taskPricesUsd": [
+        0.005,
+        0.005,
+        0.005,
+        0.005,
+        0.005
+      ],
+      "commitCostUsd": 0.02,
+      "expectOk": true,
+      "expectGrossUsd": 0.025,
+      "expectNetUsd": 0.0245
+    },
+    {
+      "name": "mrbuho-example-4-tasks-after-dropout-below-2c-gas-refilled",
+      "kind": "refill",
+      "bundlePricesUsd": [
+        0.005,
+        0.005,
+        0.005,
+        0.005
+      ],
+      "reservePricesUsd": [
+        0.005
+      ],
+      "commitCostUsd": 0.02,
+      "expectStatus": "refilled",
+      "expectRefilled": 1,
+      "expectFinalCount": 5
+    },
+    {
+      "name": "mrbuho-example-4-tasks-no-reserve-rejected",
+      "kind": "refill",
+      "bundlePricesUsd": [
+        0.005,
+        0.005,
+        0.005,
+        0.005
+      ],
+      "reservePricesUsd": [],
+      "commitCostUsd": 0.02,
+      "expectStatus": "rejected",
+      "expectReason": "below_gas_cost"
+    },
+    {
+      "name": "rounding-per-task-6-decimal-sum-cannot-flip-below-gas",
+      "kind": "economics",
+      "taskPricesUsd": [
+        0.0033334,
+        0.0033334,
+        0.0033334,
+        0.0033334,
+        0.0033334,
+        0.0033334
+      ],
+      "commitCostUsd": 0.019601,
+      "expectOk": false,
+      "expectReason": "below_gas_cost"
+    }
+  ]
+}

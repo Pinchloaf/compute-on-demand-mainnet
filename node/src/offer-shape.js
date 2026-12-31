@@ -51,5 +51,7 @@ export function cleanOffer(o) {
     hosting: obj(o.hosting) ? o.hosting : null,
     ...("llmProto" in o ? { llmProto: text(o.llmProto, 16) } : {}),
     ...("llmStream" in o ? { llmStream: typeof o.llmStream === "boolean" ? o.llmStream : false } : {}),
+    ...("bundleProto" in o ? { bundleProto: text(o.bundleProto, 16) } : {}),
+    ...("bundleMaxTasks" in o ? { bundleMaxTasks: number(o.bundleMaxTasks) } : {}),
   };
 }
