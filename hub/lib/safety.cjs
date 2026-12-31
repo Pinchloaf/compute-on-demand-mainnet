@@ -585,9 +585,9 @@ function canonicalizeJson(input) {
       if (text[i] === ".") { i++; while (i < text.length && text[i] >= "0" && text[i] <= "9") i++; }
       if (text[i] === "e" || text[i] === "E") { i++; if (text[i] === "+" || text[i] === "-") i++; while (i < text.length && text[i] >= "0" && text[i] <= "9") i++; }
       const tok = text.slice(start, i);
-      if (/^-?\d+$/.test(tok)) {
-        const bi = BigInt(tok);
-        if (bi > BigInt(Number.MAX_SAFE_INTEGER) || bi < BigInt(Number.MIN_SAFE_INTEGER)) {
+      if (/^-?\d+$/.test(tok) || !Number.isFinite(Number(tok))) {
+        const bi = /^-?\d+$/.test(tok) ? BigInt(tok) : null;
+        if (bi === null || bi > BigInt(Number.MAX_SAFE_INTEGER) || bi < BigInt(Number.MIN_SAFE_INTEGER)) {
           rewritten += JSON.stringify("\u0000INT" + markers.length + "\u0000");
           markers.push(tok);
           continue;
