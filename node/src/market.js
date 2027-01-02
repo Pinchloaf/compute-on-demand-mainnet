@@ -324,7 +324,7 @@ export class MarketBook {
           })
       : [...this.asks.entries()]
           .filter(([, a]) => (!trustedOnly || a.trusted) && a.ratios[tool] != null && (!model || ((a.models || {})[tool] || []).includes(model)))
-          .map(([peerId, a]) => ({ ...a, peerId, ratio: (model && a.ratios[`${tool}@${model}`]) ?? a.ratios[tool] }));
+          .map(([peerId, a]) => ({ ...a, peerId, ratio: model ? (a.ratios[`${tool}@${model}`] ?? a.ratios[tool]) : a.ratios[tool] }));
     if (includeStale) return all;
     // Phase2 L-26 (LAN test): asks of providers that went offline stay in the book for 10 min (and a new node gets them in the
     // starter's snapshot). Quotes priced off those dead, cheaper asks, so every default bid landed BELOW every live ask and came
